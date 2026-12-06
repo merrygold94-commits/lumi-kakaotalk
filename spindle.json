@@ -1,0 +1,9 @@
+{
+  "version": "1.0.0",
+  "name": "LumiTalk (카카오톡)",
+  "identifier": "lumitalk_kakao_chat",
+  "author": "User",
+  "description": "상단 톡 아이콘, 지문 내 인라인 카톡 카드 및 묶음 발송 기능을 제공하는 카카오톡 스타일 확장",
+  "permissions": [],
+  "entry_frontend": "index.js"
+}
