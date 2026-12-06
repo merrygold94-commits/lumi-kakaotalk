@@ -49,10 +49,32 @@ export function setup(ctx) {
     return "상대방";
   }
 
-  // 2. 현재 채팅방 캐릭터 프로필 사진 자동 추출 (Spindle API + 화면 DOM 아바타 병행)
-  function scanAvatarFromDom(charName) {
+  // 2. 상태창에서 작중 시간 추출 (예: "⏰ 시간 : 07:55" -> "오전 7:55")
+  function format24ToKorean(hh, mm) {
+    const h = parseInt(hh, 10);
+    if (Number.isNaN(h)) return `${hh}:${mm}`;
+    const ampm = h < 12 ? "오전" : "오후";
+    const hour12 = h % 12 === 0 ? 12 : h % 12;
+    return `${ampm} ${hour12}:${mm}`;
+  }
+
+  function extractStoryTimeFromText(text) {
+    if (!text) return "";
+    // "⏰ 시간 : 07:55", "시간: 오후 3:20", "시간 : 14:05" 등 다양한 상태창 형식 대응
+    const ampmMatch = text.match(/(?:⏰\s*)?시간\s*[:：]\s*(오전|오후)\s*(\d{1,2})\s*[:：]\s*(\d{2})/);
+    if (ampmMatch) {
+      return `${ampmMatch[1]} ${parseInt(ampmMatch[2], 10)}:${ampmMatch[3]}`;
+    }
+    const h24Match = text.match(/(?:⏰\s*)?시간\s*[:：]\s*(\d{1,2})\s*[:：]\s*(\d{2})/);
+    if (h24Match) {
+      return format24ToKorean(h24Match[1], h24Match[2]);
+    }
+    return "";
+  }
+
+  // 3. 캐릭터 프로필 사진 자동 추출
+  function scanAvatarFromDom() {
     try {
-      // (A) 상단 헤더 영역에 있는 작은 원형/사각 아바타 이미지 탐색
       const headerImgs = Array.from(document.querySelectorAll("header img, nav img, div img")).filter((img) => {
         if (img.closest("#spindle-lumitalk-overlay") || img.closest(".slt-inline-card")) return false;
         const src = img.currentSrc || img.src || "";
@@ -60,11 +82,8 @@ export function setup(ctx) {
         const r = img.getBoundingClientRect();
         return r.width >= 20 && r.width <= 52 && r.height >= 20 && r.height <= 52 && r.top >= 2 && r.top <= 62 && r.left <= window.innerWidth * 0.55;
       });
-      if (headerImgs.length > 0) {
-        return headerImgs[0].currentSrc || headerImgs[0].src;
-      }
+      if (headerImgs.length > 0) return headerImgs[0].currentSrc || headerImgs[0].src;
 
-      // (B) 채팅 본문 내 AI 캐릭터 메시지 옆 아바타 이미지 탐색
       const msgBlocks = Array.from(document.querySelectorAll("article, [data-message-id], [class*='message' i]")).filter((el) => {
         if (el.closest("#spindle-lumitalk-overlay")) return false;
         const isUser =
@@ -80,12 +99,9 @@ export function setup(ctx) {
           const src = img.currentSrc || img.src || "";
           if (!src || src.startsWith("data:image/svg")) return false;
           const r = img.getBoundingClientRect();
-          // 본문 삽화가 아닌 작은 프로필 아바타 크기(24~68px)만 선택
           return r.width >= 24 && r.width <= 68 && r.height >= 24 && r.height <= 68 && Math.abs(r.width - r.height) <= 10;
         });
-        if (imgs.length > 0) {
-          return imgs[0].currentSrc || imgs[0].src;
-        }
+        if (imgs.length > 0) return imgs[0].currentSrc || imgs[0].src;
       }
     } catch (_) {}
     return "";
@@ -98,14 +114,12 @@ export function setup(ctx) {
       cachedCharAvatarUrl = "";
     }
 
-    // 1) 화면 DOM에서 먼저 즉시 찾기
-    const domUrl = scanAvatarFromDom(currentName);
+    const domUrl = scanAvatarFromDom();
     if (domUrl) {
       cachedCharAvatarUrl = domUrl;
       applyAvatarToRenderedCards(domUrl);
     }
 
-    // 2) Spindle API로 캐릭터 공식 이미지 조회
     try {
       let activeChat = null;
       if (typeof ctx?.getActiveChat === "function") {
@@ -137,7 +151,6 @@ export function setup(ctx) {
     return cachedCharAvatarUrl;
   }
 
-  // 비동기로 프사 URL이 확보되면 이미 그려진 카드들의 아바타도 즉시 이미지로 교체
   function applyAvatarToRenderedCards(url) {
     if (!url) return;
     document.querySelectorAll(".slt-inline-avatar, .slt-msg-avatar").forEach((box) => {
@@ -148,7 +161,12 @@ export function setup(ctx) {
   }
 
   function renderAvatarHtml(sender, avatarClass) {
-    const isMainChar = sender !== "나" && (!cachedCharName || cachedCharName === "상대방" || sender.includes(cachedCharName) || cachedCharName.includes(sender));
+    const isMainChar =
+      sender !== "나" &&
+      (!cachedCharName ||
+        cachedCharName === "상대방" ||
+        sender.includes(cachedCharName) ||
+        cachedCharName.includes(sender));
     if (isMainChar && cachedCharAvatarUrl) {
       return `<div class="${avatarClass}" data-avatar-applied="${escapeHtml(cachedCharAvatarUrl)}"><img src="${escapeHtml(cachedCharAvatarUrl)}" alt="${escapeHtml(sender)}" /></div>`;
     }
@@ -560,15 +578,6 @@ export function setup(ctx) {
       .replace(/"/g, "&quot;");
   }
 
-  function formatKoreanNow() {
-    const d = new Date();
-    const h = d.getHours();
-    const m = String(d.getMinutes()).padStart(2, "0");
-    const ampm = h < 12 ? "오전" : "오후";
-    const hour12 = h % 12 === 0 ? 12 : h % 12;
-    return `${ampm} ${hour12}:${m}`;
-  }
-
   function getBottomTextarea() {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
@@ -589,7 +598,14 @@ export function setup(ctx) {
     return `${window.location.pathname}${window.location.search}${window.location.hash}`;
   }
 
-  function parseTalkGroups(rawText) {
+  // 메시지 블록에서 순수 원문 추출 (렌더링된 시간 텍스트 오염 방지)
+  function getRawMessageText(el) {
+    const clone = el.cloneNode(true);
+    clone.querySelectorAll(".slt-inline-time, .slt-inline-name").forEach((n) => n.remove());
+    return clone.textContent || "";
+  }
+
+  function parseTalkGroups(rawText, storyTime) {
     if (!rawText) return [];
     const groups = [];
     const defaultChar = detectCharacterName();
@@ -608,7 +624,7 @@ export function setup(ctx) {
           sender,
           isMe: sender === "나",
           lines,
-          time: formatKoreanNow()
+          time: storyTime
         });
       }
     }
@@ -626,7 +642,7 @@ export function setup(ctx) {
               sender: defaultChar,
               isMe: false,
               lines,
-              time: formatKoreanNow()
+              time: storyTime
             });
           }
         }
@@ -636,6 +652,7 @@ export function setup(ctx) {
     return groups;
   }
 
+  // 모든 채팅 메시지 블록을 순서대로 훑으면서 작중 시간(상태창)과 카톡을 매칭
   function collectCurrentRoomTalkGroups() {
     const sig = getRoomSignature();
     if (sig !== activeRoomSignature) {
@@ -655,22 +672,28 @@ export function setup(ctx) {
     });
 
     const seenNodes = new Set();
+    let latestStoryTime = "";
+
     for (const el of blocks) {
       if (seenNodes.has(el)) continue;
       seenNodes.add(el);
 
-      const raw = el.dataset?.sltRaw || el.textContent || "";
+      const raw = getRawMessageText(el);
+      const foundTime = extractStoryTimeFromText(raw);
+      if (foundTime) {
+        latestStoryTime = foundTime;
+      }
+
       if (!raw.includes("[카톡") && !raw.includes("||")) continue;
 
-      const parsed = parseTalkGroups(raw);
+      const parsed = parseTalkGroups(raw, foundTime || latestStoryTime);
       allGroups.push(...parsed);
     }
     return allGroups;
   }
 
-  function buildCardHtml(sender, lines) {
+  function buildCardHtml(sender, lines, storyTime) {
     const isMe = sender === "나";
-    const timeStr = formatKoreanNow();
 
     const rowsHtml = lines
       .map((line, idx) => {
@@ -678,7 +701,7 @@ export function setup(ctx) {
         return `
           <div class="slt-inline-row">
             <div class="slt-inline-bubble">${escapeHtml(line)}</div>
-            ${isLast ? `<span class="slt-inline-time">${timeStr}</span>` : ""}
+            ${isLast && storyTime ? `<span class="slt-inline-time">${escapeHtml(storyTime)}</span>` : ""}
           </div>
         `;
       })
@@ -697,25 +720,53 @@ export function setup(ctx) {
     `;
   }
 
+  // 지문 본문 내 [카톡] 카드를 스트리밍이 끝날 때까지 실시간 갱신 (뒤쪽 잘림 방지)
   function renderInlineTalkCards() {
     const containers = Array.from(
       document.querySelectorAll("article, [data-message-id], [class*='message' i]")
     ).filter((el) => {
       if (el.closest("#spindle-ghost-panel") || el.closest("#spindle-lumitalk-overlay")) return false;
-      if (el.querySelector(".slt-inline-card")) return false;
-      return true;
+      if (el.parentElement?.closest("article, [data-message-id]")) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 80 && r.height > 15;
     });
 
     const defaultChar = detectCharacterName();
+    let latestStoryTime = "";
 
     for (const el of containers) {
-      const txt = el.textContent || "";
-      if (!txt.includes("[카톡") && !txt.includes("||")) continue;
-
-      if (!el.dataset.sltRaw) {
-        el.dataset.sltRaw = txt;
+      const txt = getRawMessageText(el);
+      const foundTime = extractStoryTimeFromText(txt);
+      if (foundTime) {
+        latestStoryTime = foundTime;
       }
 
+      // 이미 카드가 렌더링된 경우에도 상태창 시간이 뒤늦게 스트리밍으로 도착했다면 시간만 업데이트
+      const existingCard = el.querySelector(".slt-inline-card");
+      if (existingCard) {
+        if (foundTime) {
+          const lastRow = existingCard.querySelector(".slt-inline-row:last-child");
+          if (lastRow) {
+            let timeSpan = lastRow.querySelector(".slt-inline-time");
+            if (!timeSpan) {
+              timeSpan = document.createElement("span");
+              timeSpan.className = "slt-inline-time";
+              lastRow.appendChild(timeSpan);
+            }
+            if (timeSpan.textContent !== foundTime) {
+              timeSpan.textContent = foundTime;
+            }
+          }
+        }
+        // 아직 닫히지 않은 [카톡] 태그나 새로 추가된 [카톡] 태그가 남아있는지 확인
+        if (!txt.includes("[카톡") && !txt.includes("||")) {
+          continue;
+        }
+      }
+
+      if (!txt.includes("[카톡") && !txt.includes("||")) continue;
+
+      const storyTime = foundTime || latestStoryTime;
       const html = el.innerHTML;
       let replaced = html.replace(
         /\[카톡(?:\s*:\s*([^\]]+))?\]([\s\S]*?)\[\/카톡\]/gi,
@@ -730,13 +781,14 @@ export function setup(ctx) {
             .map((s) => s.trim())
             .filter(Boolean);
           if (!lines.length) return "";
-          return buildCardHtml(sender, lines);
+          return buildCardHtml(sender, lines, storyTime);
         }
       );
 
       if (replaced === html && txt.includes("||")) {
         const pTags = el.querySelectorAll("p");
         pTags.forEach((p) => {
+          if (p.closest(".slt-inline-card")) return;
           const pTxt = (p.textContent || "").trim();
           if (pTxt.includes("||")) {
             const lines = pTxt
@@ -745,7 +797,7 @@ export function setup(ctx) {
               .filter(Boolean);
             if (lines.length >= 2) {
               const wrapper = document.createElement("div");
-              wrapper.innerHTML = buildCardHtml(defaultChar, lines);
+              wrapper.innerHTML = buildCardHtml(defaultChar, lines, storyTime);
               p.replaceWith(wrapper.firstElementChild);
             }
           }
@@ -894,7 +946,7 @@ export function setup(ctx) {
             return `
               <div class="slt-msg-bubble-row">
                 <div class="slt-msg-bubble">${escapeHtml(line)}</div>
-                ${isLast ? `<span class="slt-msg-time">${grp.time}</span>` : ""}
+                ${isLast && grp.time ? `<span class="slt-msg-time">${escapeHtml(grp.time)}</span>` : ""}
               </div>
             `;
           })
