@@ -9,7 +9,45 @@ export function setup(ctx) {
   let lastReadCount = 0;
   let activeRoomSignature = "";
 
-  // 1. 스타일 시트 1회 주입
+  // 현재 채팅방 헤더에서 상대 캐릭터 이름 자동 추출
+  function detectCharacterName() {
+    try {
+      const blacklisted = /^(자료|메뉴|설정|채팅|목록|검색|프로필|추론|프리셋|연결|탐색기|배경화면|정규식|분기|테마|확장|횟수|weaver|loom|lumiverse|openrouter|gemini|claude|gpt|gemma)$/i;
+      const isInvalid = (str) => {
+        if (!str || str.length < 2 || str.length > 20) return true;
+        if (blacklisted.test(str)) return true;
+        if (/^[\d\s.,:/"'=\-+#@!?()[\]{}]+$/.test(str)) return true;
+        return false;
+      };
+
+      const topTexts = Array.from(document.querySelectorAll("header *, nav *, div, span, h1, h2, h3, p")).filter((el) => {
+        if (el.children.length > 0) return false;
+        if (el.closest("article, [data-message-id], [class*='message' i], #spindle-lumitalk-overlay")) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && r.top >= 2 && r.top <= 56 && r.left >= 32 && r.left <= window.innerWidth * 0.65;
+      });
+
+      for (const el of topTexts) {
+        const txt = (el.textContent || "").trim();
+        if (isInvalid(txt)) continue;
+        const parentTxt = (el.parentElement?.parentElement?.innerText || "").trim();
+        if (parentTxt.includes("·") || /gemini|claude|gpt|argon|flash|carbon|gemma/i.test(parentTxt)) {
+          return txt;
+        }
+      }
+      if (document.title) {
+        const t = document.title.split(/[-|·]/)[0].trim();
+        if (!isInvalid(t)) return t;
+      }
+      for (const el of topTexts) {
+        const txt = (el.textContent || "").trim();
+        if (!isInvalid(txt) && /[가-힣a-zA-Z]/.test(txt)) return txt;
+      }
+    } catch (_) {}
+    return "상대방";
+  }
+
+  // 실제 카톡 스타일 CSS 주입
   function injectStyles() {
     if (document.getElementById("spindle-lumitalk-style")) return;
     const style = document.createElement("style");
@@ -57,165 +95,183 @@ export function setup(ctx) {
       /* 지문(채팅 본문) 내 인라인 카카오톡 카드 */
       .slt-inline-card {
         margin: 12px 0;
-        padding: 12px 14px;
-        border-radius: 14px;
-        background: rgba(28, 31, 38, 0.94);
-        border: 1px solid rgba(254, 229, 0, 0.35);
-        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+        padding: 12px 13px;
+        border-radius: 16px;
+        background: #bacee0;
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
         font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
         cursor: pointer;
-        transition: border-color 0.15s, transform 0.12s;
+        transition: transform 0.12s;
       }
-      .slt-inline-card:hover {
-        border-color: #fee500;
+      .slt-inline-card:active {
+        transform: scale(0.99);
       }
-      .slt-inline-header {
+      .slt-inline-group {
         display: flex;
-        align-items: center;
+        align-items: flex-start;
         gap: 8px;
-        margin-bottom: 8px;
+      }
+      .slt-inline-group.is-me {
+        justify-content: flex-end;
       }
       .slt-inline-avatar {
-        width: 28px;
-        height: 28px;
-        border-radius: 10px;
-        background: #fee500;
+        width: 34px;
+        height: 34px;
+        border-radius: 13px;
+        background: #ffffff;
         color: #191919;
         font-weight: 800;
-        font-size: 13px;
+        font-size: 14px;
         display: flex;
         align-items: center;
         justify-content: center;
         flex-shrink: 0;
+        box-shadow: 0 1px 2px rgba(0,0,0,0.1);
       }
-      .slt-inline-name {
-        font-size: 13px;
-        font-weight: 700;
-        color: #f3f4f6;
-      }
-      .slt-inline-tag {
-        margin-left: auto;
-        font-size: 10px;
-        font-weight: 800;
-        padding: 2px 6px;
-        border-radius: 5px;
-        background: #fee500;
-        color: #191919;
-        letter-spacing: 0.3px;
-      }
-      .slt-inline-bubbles {
+      .slt-inline-col {
         display: flex;
         flex-direction: column;
         gap: 5px;
-        padding-left: 36px;
+        max-width: 82%;
+      }
+      .slt-inline-name {
+        font-size: 11.5px;
+        font-weight: 600;
+        color: rgba(0, 0, 0, 0.72);
+        margin-bottom: -1px;
+      }
+      .slt-inline-row {
+        display: flex;
+        align-items: flex-end;
+        gap: 5px;
+      }
+      .slt-inline-group.is-me .slt-inline-row {
+        flex-direction: row-reverse;
       }
       .slt-inline-bubble {
-        align-self: flex-start;
-        max-width: 92%;
         padding: 8px 12px;
-        border-radius: 4px 13px 13px 13px;
-        background: #343946;
-        color: #f9fafb;
-        font-size: 13.5px;
-        line-height: 1.45;
-        word-break: break-word;
-      }
-      .slt-inline-bubble.is-me {
-        align-self: flex-end;
-        border-radius: 13px 4px 13px 13px;
-        background: #fee500;
+        border-radius: 14px;
+        background: #ffffff;
         color: #191919;
-        font-weight: 500;
+        font-size: 13.5px;
+        line-height: 1.42;
+        word-break: break-word;
+        box-shadow: 0 1px 1px rgba(0, 0, 0, 0.06);
+      }
+      .slt-inline-group.is-me .slt-inline-bubble {
+        background: #fee500;
+      }
+      .slt-inline-time {
+        font-size: 10px;
+        color: rgba(0, 0, 0, 0.55);
+        white-space: nowrap;
+        flex-shrink: 0;
       }
 
-      /* 카카오톡 모달 창 */
+      /* 실제 카카오톡 전체 모달 창 */
       #spindle-lumitalk-overlay {
         position: fixed !important;
         inset: 0 !important;
         z-index: 2147483646 !important;
-        background: rgba(8, 10, 15, 0.72) !important;
-        backdrop-filter: blur(5px) !important;
+        background: rgba(0, 0, 0, 0.65) !important;
+        backdrop-filter: blur(4px) !important;
         display: none;
         align-items: center;
         justify-content: center;
-        padding: 14px;
+        padding: 12px;
         box-sizing: border-box;
       }
       #spindle-lumitalk-modal {
         width: 100%;
         max-width: 390px;
-        height: 80vh;
-        max-height: 660px;
-        border-radius: 20px;
+        height: 84vh;
+        max-height: 700px;
+        border-radius: 22px;
         background: #bacee0;
         display: flex;
         flex-direction: column;
         overflow: hidden;
-        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.7);
+        box-shadow: 0 22px 54px rgba(0, 0, 0, 0.75);
         font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
       }
-      .slt-modal-header {
+
+      /* 실제 카톡 상단 헤더 (← 이름 + 돋보기/전화/메뉴) */
+      .slt-kakao-header {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding: 12px 15px;
-        background: rgba(186, 206, 224, 0.96);
-        border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+        padding: 12px 14px;
+        background: #bacee0;
         color: #191919;
         flex-shrink: 0;
       }
-      .slt-modal-title {
-        font-size: 15px;
-        font-weight: 800;
+      .slt-kh-left {
         display: flex;
         align-items: center;
-        gap: 6px;
+        gap: 10px;
+        min-width: 0;
       }
-      .slt-modal-close {
+      .slt-kh-back {
         border: none;
-        background: rgba(0, 0, 0, 0.08);
+        background: transparent;
         color: #191919;
-        width: 28px;
-        height: 28px;
-        border-radius: 50%;
-        font-size: 15px;
+        padding: 4px;
         cursor: pointer;
         display: flex;
         align-items: center;
         justify-content: center;
       }
+      .slt-kh-title {
+        font-size: 16px;
+        font-weight: 700;
+        color: #191919;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .slt-kh-right {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        color: #191919;
+        opacity: 0.85;
+      }
+
+      /* 카톡 대화 영역 */
       .slt-modal-body {
         flex: 1;
         overflow-y: auto;
         overscroll-behavior: contain;
         -webkit-overflow-scrolling: touch;
-        padding: 12px;
+        padding: 6px 12px 14px 12px;
         display: flex;
         flex-direction: column;
-        gap: 9px;
+        gap: 10px;
       }
       .slt-empty-notice {
         margin: auto;
         text-align: center;
-        color: rgba(0, 0, 0, 0.65);
-        font-size: 13px;
+        color: rgba(0, 0, 0, 0.68);
+        font-size: 12.5px;
         line-height: 1.55;
-        background: rgba(255, 255, 255, 0.55);
-        padding: 16px 18px;
+        background: rgba(255, 255, 255, 0.45);
+        padding: 15px 18px;
         border-radius: 14px;
       }
-      .slt-msg-row {
+
+      /* 말풍선 그룹 (연속 발화 묶음) */
+      .slt-msg-group {
         display: flex;
         align-items: flex-start;
         gap: 8px;
       }
-      .slt-msg-row.is-me {
+      .slt-msg-group.is-me {
         justify-content: flex-end;
       }
       .slt-msg-avatar {
-        width: 34px;
-        height: 34px;
-        border-radius: 12px;
+        width: 36px;
+        height: 36px;
+        border-radius: 14px;
         background: #ffffff;
         color: #191919;
         font-weight: 800;
@@ -229,38 +285,46 @@ export function setup(ctx) {
       .slt-msg-col {
         display: flex;
         flex-direction: column;
-        max-width: 76%;
+        gap: 5px;
+        max-width: 78%;
       }
       .slt-msg-sender {
-        font-size: 11.5px;
-        font-weight: 600;
+        font-size: 12px;
+        font-weight: 500;
         color: rgba(0, 0, 0, 0.72);
-        margin-bottom: 3px;
+        margin-bottom: -1px;
       }
-      .slt-msg-bubble-wrap {
+      .slt-msg-bubble-row {
         display: flex;
         align-items: flex-end;
         gap: 5px;
       }
-      .slt-msg-row.is-me .slt-msg-bubble-wrap {
+      .slt-msg-group.is-me .slt-msg-bubble-row {
         flex-direction: row-reverse;
       }
       .slt-msg-bubble {
         padding: 8px 12px;
-        border-radius: 13px;
+        border-radius: 14px;
         background: #ffffff;
         color: #191919;
         font-size: 13.5px;
         line-height: 1.42;
         word-break: break-word;
-        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+        box-shadow: 0 1px 1px rgba(0, 0, 0, 0.05);
       }
-      .slt-msg-row.is-me .slt-msg-bubble {
+      .slt-msg-group.is-me .slt-msg-bubble {
         background: #fee500;
       }
-      .slt-msg-row.is-queued .slt-msg-bubble {
-        opacity: 0.88;
-        border: 1.5px dashed rgba(0, 0, 0, 0.4);
+      .slt-msg-group.is-queued .slt-msg-bubble {
+        opacity: 0.9;
+        border: 1.5px dashed rgba(0, 0, 0, 0.35);
+      }
+      .slt-msg-time {
+        font-size: 10px;
+        color: rgba(0, 0, 0, 0.55);
+        white-space: nowrap;
+        flex-shrink: 0;
+        margin-bottom: 1px;
       }
       .slt-del-queue {
         border: none;
@@ -276,13 +340,14 @@ export function setup(ctx) {
         padding: 0;
         flex-shrink: 0;
       }
+
+      /* 실제 카톡 하단 입력창 (+ 버튼 / 회색 캡슐 입력창 / 이모티콘 / 전송) */
       .slt-modal-footer {
         background: #ffffff;
-        padding: 9px 10px;
-        border-top: 1px solid rgba(0, 0, 0, 0.08);
+        padding: 7px 10px 10px 10px;
         display: flex;
         flex-direction: column;
-        gap: 7px;
+        gap: 6px;
         flex-shrink: 0;
       }
       .slt-queue-bar {
@@ -291,7 +356,7 @@ export function setup(ctx) {
         justify-content: space-between;
         background: #fff9db;
         border: 1px solid #fcc419;
-        border-radius: 9px;
+        border-radius: 10px;
         padding: 6px 10px;
         font-size: 12px;
         font-weight: 600;
@@ -303,34 +368,68 @@ export function setup(ctx) {
         color: #191919;
         font-weight: 800;
         font-size: 12px;
-        padding: 6px 11px;
+        padding: 5px 11px;
         border-radius: 7px;
         cursor: pointer;
       }
-      .slt-input-row {
+      .slt-kakao-input-bar {
         display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .slt-plus-btn {
+        width: 30px;
+        height: 30px;
+        border-radius: 50%;
+        border: none;
+        background: #f1f3f5;
+        color: #495057;
+        font-size: 20px;
+        line-height: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        cursor: default;
+      }
+      .slt-capsule {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        background: #f1f3f5;
+        border-radius: 20px;
+        padding: 4px 6px 4px 13px;
         gap: 6px;
       }
       #slt-input {
         flex: 1;
-        border: 1px solid #dee2e6;
-        border-radius: 18px;
-        padding: 8px 14px;
+        border: none;
+        background: transparent;
         font-size: 13.5px;
         color: #191919;
-        background: #f8f9fa;
         outline: none;
+        min-width: 0;
+      }
+      #slt-input::placeholder {
+        color: #adb5bd;
+      }
+      .slt-emoji-icon {
+        color: #868e96;
+        display: flex;
+        align-items: center;
+        flex-shrink: 0;
       }
       #slt-add-btn {
         border: none;
-        border-radius: 18px;
-        padding: 0 15px;
+        border-radius: 14px;
+        padding: 5px 11px;
         background: #fee500;
         color: #191919;
         font-weight: 800;
-        font-size: 13px;
+        font-size: 12px;
         cursor: pointer;
         white-space: nowrap;
+        flex-shrink: 0;
       }
     `;
     document.head.appendChild(style);
@@ -344,7 +443,15 @@ export function setup(ctx) {
       .replace(/"/g, "&quot;");
   }
 
-  // 하단 메인 채팅 입력창 탐색 (고스트 모드와 동일한 안정적 기준)
+  function formatKoreanNow() {
+    const d = new Date();
+    const h = d.getHours();
+    const m = String(d.getMinutes()).padStart(2, "0");
+    const ampm = h < 12 ? "오전" : "오후";
+    const hour12 = h % 12 === 0 ? 12 : h % 12;
+    return `${ampm} ${hour12}:${m}`;
+  }
+
   function getBottomTextarea() {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
@@ -365,28 +472,33 @@ export function setup(ctx) {
     return `${window.location.pathname}${window.location.search}${window.location.hash}`;
   }
 
-  // 2. <talk> 태그 파싱
-  function parseTalkBlocks(rawText) {
+  // <talk> 태그 파싱 (묶음 단위 반환)
+  function parseTalkGroups(rawText) {
     if (!rawText) return [];
-    const results = [];
+    const groups = [];
     const regex = /<talk(?:\s+sender=["']([^"']+)["'])?\s*>([\s\S]*?)<\/talk>/gi;
     let match;
     while ((match = regex.exec(rawText)) !== null) {
-      const sender = (match[1] || "상대방").trim();
+      const sender = (match[1] || detectCharacterName()).trim();
       const body = match[2].trim();
       const lines = body
         .split(/\n+|\|\|/)
         .map((s) => s.trim())
         .filter(Boolean);
       if (lines.length > 0) {
-        results.push({ sender, lines });
+        groups.push({
+          sender,
+          isMe: sender === "나",
+          lines,
+          time: formatKoreanNow()
+        });
       }
     }
-    return results;
+    return groups;
   }
 
-  // 3. 현재 채팅방/분기 메시지에서 카톡 대화 내역 추출 (방별 & 분기 자동 동기화)
-  function collectCurrentRoomTalks() {
+  // 현재 채팅방/분기 메시지에서 카톡 그룹 내역 수집
+  function collectCurrentRoomTalkGroups() {
     const sig = getRoomSignature();
     if (sig !== activeRoomSignature) {
       activeRoomSignature = sig;
@@ -394,7 +506,7 @@ export function setup(ctx) {
       lastReadCount = 0;
     }
 
-    const history = [];
+    const allGroups = [];
     const blocks = Array.from(
       document.querySelectorAll("article, [data-message-id], [class*='message' i]")
     ).filter((el) => {
@@ -412,22 +524,13 @@ export function setup(ctx) {
       const raw = el.dataset?.sltRaw || el.textContent || "";
       if (!raw.includes("<talk")) continue;
 
-      const parsed = parseTalkBlocks(raw);
-      for (const item of parsed) {
-        const isMe = item.sender === "나";
-        for (const line of item.lines) {
-          history.push({
-            sender: item.sender,
-            isMe,
-            text: line
-          });
-        }
-      }
+      const parsed = parseTalkGroups(raw);
+      allGroups.push(...parsed);
     }
-    return history;
+    return allGroups;
   }
 
-  // 4. 지문(채팅 본문) 내 <talk> 태그를 카카오톡 인라인 카드로 변환
+  // 지문(채팅 본문) 내 <talk> 태그를 실제 카톡 스타일 카드로 렌더링
   function renderInlineTalkCards() {
     const containers = Array.from(
       document.querySelectorAll("article, [data-message-id], [class*='message' i]")
@@ -444,10 +547,11 @@ export function setup(ctx) {
         el.dataset.sltRaw = el.textContent || "";
       }
 
+      const defaultChar = detectCharacterName();
       const replaced = html.replace(
         /(?:&lt;|<)talk(?:\s+sender=(?:&quot;|"|')([^"'&]+)(?:&quot;|"|'))?\s*(?:&gt;|>)([\s\S]*?)(?:&lt;|<)\/talk(?:&gt;|>)/gi,
         (_, senderRaw, bodyRaw) => {
-          const sender = (senderRaw || "상대방").trim();
+          const sender = (senderRaw || defaultChar).trim();
           const cleanText = bodyRaw
             .replace(/<br\s*\/?>/gi, "\n")
             .replace(/<[^>]+>/g, "")
@@ -460,18 +564,29 @@ export function setup(ctx) {
 
           const isMe = sender === "나";
           const initial = sender.charAt(0);
-          const bubblesHtml = lines
-            .map((line) => `<div class="slt-inline-bubble ${isMe ? "is-me" : ""}">${escapeHtml(line)}</div>`)
+          const timeStr = formatKoreanNow();
+
+          const rowsHtml = lines
+            .map((line, idx) => {
+              const isLast = idx === lines.length - 1;
+              return `
+                <div class="slt-inline-row">
+                  <div class="slt-inline-bubble">${escapeHtml(line)}</div>
+                  ${isLast ? `<span class="slt-inline-time">${timeStr}</span>` : ""}
+                </div>
+              `;
+            })
             .join("");
 
           return `
             <div class="slt-inline-card" onclick="window.__openSpindleLumiTalk && window.__openSpindleLumiTalk()">
-              <div class="slt-inline-header">
-                <div class="slt-inline-avatar">${escapeHtml(initial)}</div>
-                <span class="slt-inline-name">${escapeHtml(sender)}</span>
-                <span class="slt-inline-tag">TALK</span>
+              <div class="slt-inline-group ${isMe ? "is-me" : ""}">
+                ${!isMe ? `<div class="slt-inline-avatar">${escapeHtml(initial)}</div>` : ""}
+                <div class="slt-inline-col">
+                  ${!isMe ? `<div class="slt-inline-name">${escapeHtml(sender)}</div>` : ""}
+                  ${rowsHtml}
+                </div>
               </div>
-              <div class="slt-inline-bubbles">${bubblesHtml}</div>
             </div>
           `;
         }
@@ -488,11 +603,12 @@ export function setup(ctx) {
   function updateBadge() {
     const badge = document.getElementById("spindle-lumitalk-badge");
     if (!badge) return;
-    const history = collectCurrentRoomTalks();
-    if (history.length < lastReadCount) {
-      lastReadCount = history.length;
+    const groups = collectCurrentRoomTalkGroups();
+    const totalLines = groups.reduce((acc, g) => acc + g.lines.length, 0);
+    if (totalLines < lastReadCount) {
+      lastReadCount = totalLines;
     }
-    const unread = Math.max(0, history.length - lastReadCount);
+    const unread = Math.max(0, totalLines - lastReadCount);
     if (unread > 0) {
       badge.textContent = String(unread);
       badge.style.display = "block";
@@ -501,7 +617,7 @@ export function setup(ctx) {
     }
   }
 
-  // 5. 카카오톡 창 생성 및 메시지 렌더링
+  // 실제 카톡 스타일 모달 생성
   function ensureModal() {
     if (document.getElementById("spindle-lumitalk-overlay")) return;
 
@@ -509,19 +625,46 @@ export function setup(ctx) {
     overlay.id = "spindle-lumitalk-overlay";
     overlay.innerHTML = `
       <div id="spindle-lumitalk-modal">
-        <div class="slt-modal-header">
-          <div class="slt-modal-title">💬 카카오톡</div>
-          <button type="button" class="slt-modal-close" id="slt-close-btn">✕</button>
+        <div class="slt-kakao-header">
+          <div class="slt-kh-left">
+            <button type="button" class="slt-kh-back" id="slt-close-btn" title="닫기">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/>
+              </svg>
+            </button>
+            <span class="slt-kh-title" id="slt-room-title">카카오톡</span>
+          </div>
+          <div class="slt-kh-right">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
+            </svg>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/>
+            </svg>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
+            </svg>
+          </div>
         </div>
+
         <div class="slt-modal-body" id="slt-modal-body"></div>
+
         <div class="slt-modal-footer">
           <div class="slt-queue-bar" id="slt-queue-bar">
             <span id="slt-queue-count">보낼 카톡 0개 대기 중</span>
             <button type="button" class="slt-send-batch-btn" id="slt-send-batch-btn">한 번에 보내고 답장 받기 ✦</button>
           </div>
-          <div class="slt-input-row">
-            <input type="text" id="slt-input" placeholder="카톡 입력 후 [추가]로 여러 줄 쌓기..." autocomplete="off" />
-            <button type="button" id="slt-add-btn">추가</button>
+          <div class="slt-kakao-input-bar">
+            <button type="button" class="slt-plus-btn" title="첨부">+</button>
+            <div class="slt-capsule">
+              <input type="text" id="slt-input" placeholder="메시지 입력" autocomplete="off" />
+              <span class="slt-emoji-icon">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/>
+                </svg>
+              </span>
+              <button type="button" id="slt-add-btn">추가</button>
+            </div>
           </div>
         </div>
       </div>
@@ -558,69 +701,87 @@ export function setup(ctx) {
 
   function renderModalBody() {
     const body = document.getElementById("slt-modal-body");
+    const titleEl = document.getElementById("slt-room-title");
     const queueBar = document.getElementById("slt-queue-bar");
     const queueCount = document.getElementById("slt-queue-count");
     if (!body) return;
 
-    const history = collectCurrentRoomTalks();
-    lastReadCount = history.length;
+    const charName = detectCharacterName();
+    if (titleEl) {
+      titleEl.textContent = charName;
+    }
+
+    const groups = collectCurrentRoomTalkGroups();
+    lastReadCount = groups.reduce((acc, g) => acc + g.lines.length, 0);
     updateBadge();
 
     body.innerHTML = "";
 
-    if (history.length === 0 && queuedMessages.length === 0) {
+    if (groups.length === 0 && queuedMessages.length === 0) {
       body.innerHTML = `
         <div class="slt-empty-notice">
-          이 채팅방(현재 분기)에 주고받은 카톡이 없습니다.<br/><br/>
+          아직 주고받은 카톡이 없습니다.<br/><br/>
           아래 입력창에서 보낼 말을 여러 번 <b>[추가]</b>한 뒤<br/>
           <b>[한 번에 보내고 답장 받기 ✦]</b>를 누르면<br/>
           1턴 비용으로 연속 카톡을 보낼 수 있습니다.
         </div>
       `;
     } else {
-      for (const msg of history) {
-        const row = document.createElement("div");
-        row.className = `slt-msg-row ${msg.isMe ? "is-me" : ""}`;
-        if (msg.isMe) {
-          row.innerHTML = `
-            <div class="slt-msg-col">
-              <div class="slt-msg-bubble-wrap">
-                <div class="slt-msg-bubble">${escapeHtml(msg.text)}</div>
+      for (const grp of groups) {
+        const groupEl = document.createElement("div");
+        groupEl.className = `slt-msg-group ${grp.isMe ? "is-me" : ""}`;
+
+        const rowsHtml = grp.lines
+          .map((line, idx) => {
+            const isLast = idx === grp.lines.length - 1;
+            return `
+              <div class="slt-msg-bubble-row">
+                <div class="slt-msg-bubble">${escapeHtml(line)}</div>
+                ${isLast ? `<span class="slt-msg-time">${grp.time}</span>` : ""}
               </div>
-            </div>
-          `;
+            `;
+          })
+          .join("");
+
+        if (grp.isMe) {
+          groupEl.innerHTML = `<div class="slt-msg-col">${rowsHtml}</div>`;
         } else {
-          row.innerHTML = `
-            <div class="slt-msg-avatar">${escapeHtml(msg.sender.charAt(0))}</div>
+          groupEl.innerHTML = `
+            <div class="slt-msg-avatar">${escapeHtml(grp.sender.charAt(0))}</div>
             <div class="slt-msg-col">
-              <div class="slt-msg-sender">${escapeHtml(msg.sender)}</div>
-              <div class="slt-msg-bubble-wrap">
-                <div class="slt-msg-bubble">${escapeHtml(msg.text)}</div>
-              </div>
+              <div class="slt-msg-sender">${escapeHtml(grp.sender)}</div>
+              ${rowsHtml}
             </div>
           `;
         }
-        body.appendChild(row);
+        body.appendChild(groupEl);
       }
 
-      queuedMessages.forEach((text, idx) => {
-        const row = document.createElement("div");
-        row.className = "slt-msg-row is-me is-queued";
-        row.innerHTML = `
-          <div class="slt-msg-col">
-            <div class="slt-msg-bubble-wrap">
-              <div class="slt-msg-bubble">${escapeHtml(text)}</div>
-              <button type="button" class="slt-del-queue" title="삭제">✕</button>
-            </div>
-          </div>
-        `;
-        row.querySelector(".slt-del-queue").addEventListener("click", (e) => {
-          e.stopPropagation();
-          queuedMessages.splice(idx, 1);
-          renderModalBody();
+      // 전송 대기열(큐) 묶음 표시
+      if (queuedMessages.length > 0) {
+        const qGroup = document.createElement("div");
+        qGroup.className = "slt-msg-group is-me is-queued";
+        const col = document.createElement("div");
+        col.className = "slt-msg-col";
+
+        queuedMessages.forEach((text, idx) => {
+          const row = document.createElement("div");
+          row.className = "slt-msg-bubble-row";
+          row.innerHTML = `
+            <div class="slt-msg-bubble">${escapeHtml(text)}</div>
+            <button type="button" class="slt-del-queue" title="삭제">✕</button>
+          `;
+          row.querySelector(".slt-del-queue").addEventListener("click", (e) => {
+            e.stopPropagation();
+            queuedMessages.splice(idx, 1);
+            renderModalBody();
+          });
+          col.appendChild(row);
         });
-        body.appendChild(row);
-      });
+
+        qGroup.appendChild(col);
+        body.appendChild(qGroup);
+      }
     }
 
     if (queuedMessages.length > 0) {
@@ -635,7 +796,6 @@ export function setup(ctx) {
     });
   }
 
-  // 6. 대기열 카톡 묶음을 메인 채팅창에 입력하고 한 번에 전송
   function sendQueuedMessages() {
     if (queuedMessages.length === 0) return;
     const packed = `<talk sender="나">${queuedMessages.join(" || ")}</talk>`;
@@ -686,7 +846,6 @@ export function setup(ctx) {
 
   window.__openSpindleLumiTalk = openModal;
 
-  // 7. 상단 우측 아이콘 줄(유령 아이콘 포함)의 맨 왼쪽에 TALK 버튼 삽입
   function injectIntoTopHeader() {
     injectStyles();
     renderInlineTalkCards();
@@ -734,7 +893,6 @@ export function setup(ctx) {
     );
     if (sameRowSvgs.length < 2) return;
 
-    // 가장 왼쪽에 있는 버튼(유령 버튼이 있으면 유령 버튼, 없으면 기본 4개 아이콘 중 첫 번째) 찾기
     const firstSvg = sameRowSvgs[0];
     let iconBox = firstSvg;
     while (iconBox.parentElement) {
