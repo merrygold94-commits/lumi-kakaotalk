@@ -9,7 +9,6 @@ export function setup(ctx) {
   let lastReadCount = 0;
   let activeRoomSignature = "";
 
-  // 현재 채팅방 헤더에서 상대 캐릭터 이름 자동 추출
   function detectCharacterName() {
     try {
       const blacklisted = /^(자료|메뉴|설정|채팅|목록|검색|프로필|추론|프리셋|연결|탐색기|배경화면|정규식|분기|테마|확장|횟수|weaver|loom|lumiverse|openrouter|gemini|claude|gpt|gemma)$/i;
@@ -47,7 +46,6 @@ export function setup(ctx) {
     return "상대방";
   }
 
-  // 실제 카톡 스타일 CSS 주입
   function injectStyles() {
     if (document.getElementById("spindle-lumitalk-style")) return;
     const style = document.createElement("style");
@@ -195,7 +193,6 @@ export function setup(ctx) {
         font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
       }
 
-      /* 실제 카톡 상단 헤더 (← 이름 + 돋보기/전화/메뉴) */
       .slt-kakao-header {
         display: flex;
         align-items: center;
@@ -237,7 +234,6 @@ export function setup(ctx) {
         opacity: 0.85;
       }
 
-      /* 카톡 대화 영역 */
       .slt-modal-body {
         flex: 1;
         overflow-y: auto;
@@ -259,7 +255,6 @@ export function setup(ctx) {
         border-radius: 14px;
       }
 
-      /* 말풍선 그룹 (연속 발화 묶음) */
       .slt-msg-group {
         display: flex;
         align-items: flex-start;
@@ -341,7 +336,6 @@ export function setup(ctx) {
         flex-shrink: 0;
       }
 
-      /* 실제 카톡 하단 입력창 (+ 버튼 / 회색 캡슐 입력창 / 이모티콘 / 전송) */
       .slt-modal-footer {
         background: #ffffff;
         padding: 7px 10px 10px 10px;
@@ -472,14 +466,17 @@ export function setup(ctx) {
     return `${window.location.pathname}${window.location.search}${window.location.hash}`;
   }
 
-  // <talk> 태그 파싱 (묶음 단위 반환)
+  // [카톡: 보낸사람] 내용[/카톡] 형식 파싱 (루미버스 HTML 살균기 우회)
   function parseTalkGroups(rawText) {
     if (!rawText) return [];
     const groups = [];
-    const regex = /<talk(?:\s+sender=["']([^"']+)["'])?\s*>([\s\S]*?)<\/talk>/gi;
+    const defaultChar = detectCharacterName();
+
+    // 1) [카톡: 이름] ... [/카톡] 또는 [카톡] ... [/카톡]
+    const bracketRegex = /\[카톡(?:\s*:\s*([^\]]+))?\]([\s\S]*?)\[\/카톡\]/gi;
     let match;
-    while ((match = regex.exec(rawText)) !== null) {
-      const sender = (match[1] || detectCharacterName()).trim();
+    while ((match = bracketRegex.exec(rawText)) !== null) {
+      const sender = (match[1] || defaultChar).trim();
       const body = match[2].trim();
       const lines = body
         .split(/\n+|\|\|/)
@@ -494,10 +491,32 @@ export function setup(ctx) {
         });
       }
     }
+
+    // 2) 혹시 기존에 <talk>가 벗겨져서 '||'만 남은 문단 호환 지원
+    if (groups.length === 0 && rawText.includes("||")) {
+      const paras = rawText.split(/\n+/);
+      for (const p of paras) {
+        if (p.includes("||")) {
+          const lines = p
+            .split(/\|\|/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          if (lines.length >= 2) {
+            groups.push({
+              sender: defaultChar,
+              isMe: false,
+              lines,
+              time: formatKoreanNow()
+            });
+          }
+        }
+      }
+    }
+
     return groups;
   }
 
-  // 현재 채팅방/분기 메시지에서 카톡 그룹 내역 수집
+  // 현재 채팅방/분기 메시지에서 카톡 대화 내역 수집
   function collectCurrentRoomTalkGroups() {
     const sig = getRoomSignature();
     if (sig !== activeRoomSignature) {
@@ -522,7 +541,7 @@ export function setup(ctx) {
       seenNodes.add(el);
 
       const raw = el.dataset?.sltRaw || el.textContent || "";
-      if (!raw.includes("<talk")) continue;
+      if (!raw.includes("[카톡") && !raw.includes("||")) continue;
 
       const parsed = parseTalkGroups(raw);
       allGroups.push(...parsed);
@@ -530,26 +549,59 @@ export function setup(ctx) {
     return allGroups;
   }
 
-  // 지문(채팅 본문) 내 <talk> 태그를 실제 카톡 스타일 카드로 렌더링
+  function buildCardHtml(sender, lines) {
+    const isMe = sender === "나";
+    const initial = sender.charAt(0);
+    const timeStr = formatKoreanNow();
+
+    const rowsHtml = lines
+      .map((line, idx) => {
+        const isLast = idx === lines.length - 1;
+        return `
+          <div class="slt-inline-row">
+            <div class="slt-inline-bubble">${escapeHtml(line)}</div>
+            ${isLast ? `<span class="slt-inline-time">${timeStr}</span>` : ""}
+          </div>
+        `;
+      })
+      .join("");
+
+    return `
+      <div class="slt-inline-card" onclick="window.__openSpindleLumiTalk && window.__openSpindleLumiTalk()">
+        <div class="slt-inline-group ${isMe ? "is-me" : ""}">
+          ${!isMe ? `<div class="slt-inline-avatar">${escapeHtml(initial)}</div>` : ""}
+          <div class="slt-inline-col">
+            ${!isMe ? `<div class="slt-inline-name">${escapeHtml(sender)}</div>` : ""}
+            ${rowsHtml}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // 지문(채팅 본문) 내 [카톡: 이름]...[/카톡] (및 || 호환 문단)을 실제 카톡 카드로 변환
   function renderInlineTalkCards() {
     const containers = Array.from(
       document.querySelectorAll("article, [data-message-id], [class*='message' i]")
     ).filter((el) => {
       if (el.closest("#spindle-ghost-panel") || el.closest("#spindle-lumitalk-overlay")) return false;
+      if (el.querySelector(".slt-inline-card")) return false;
       return true;
     });
 
+    const defaultChar = detectCharacterName();
+
     for (const el of containers) {
-      const html = el.innerHTML;
-      if (!html.includes("&lt;talk") && !html.includes("<talk")) continue;
+      const txt = el.textContent || "";
+      if (!txt.includes("[카톡") && !txt.includes("||")) continue;
 
       if (!el.dataset.sltRaw) {
-        el.dataset.sltRaw = el.textContent || "";
+        el.dataset.sltRaw = txt;
       }
 
-      const defaultChar = detectCharacterName();
-      const replaced = html.replace(
-        /(?:&lt;|<)talk(?:\s+sender=(?:&quot;|"|')([^"'&]+)(?:&quot;|"|'))?\s*(?:&gt;|>)([\s\S]*?)(?:&lt;|<)\/talk(?:&gt;|>)/gi,
+      const html = el.innerHTML;
+      let replaced = html.replace(
+        /\[카톡(?:\s*:\s*([^\]]+))?\]([\s\S]*?)\[\/카톡\]/gi,
         (_, senderRaw, bodyRaw) => {
           const sender = (senderRaw || defaultChar).trim();
           const cleanText = bodyRaw
@@ -561,38 +613,28 @@ export function setup(ctx) {
             .map((s) => s.trim())
             .filter(Boolean);
           if (!lines.length) return "";
-
-          const isMe = sender === "나";
-          const initial = sender.charAt(0);
-          const timeStr = formatKoreanNow();
-
-          const rowsHtml = lines
-            .map((line, idx) => {
-              const isLast = idx === lines.length - 1;
-              return `
-                <div class="slt-inline-row">
-                  <div class="slt-inline-bubble">${escapeHtml(line)}</div>
-                  ${isLast ? `<span class="slt-inline-time">${timeStr}</span>` : ""}
-                </div>
-              `;
-            })
-            .join("");
-
-          return `
-            <div class="slt-inline-card" onclick="window.__openSpindleLumiTalk && window.__openSpindleLumiTalk()">
-              <div class="slt-inline-group ${isMe ? "is-me" : ""}">
-                ${!isMe ? `<div class="slt-inline-avatar">${escapeHtml(initial)}</div>` : ""}
-                <div class="slt-inline-col">
-                  ${!isMe ? `<div class="slt-inline-name">${escapeHtml(sender)}</div>` : ""}
-                  ${rowsHtml}
-                </div>
-              </div>
-            </div>
-          `;
+          return buildCardHtml(sender, lines);
         }
       );
 
-      if (replaced !== html) {
+      // 기존 <talk>가 벗겨져 '||'만 남은 <p> 문단도 카톡 카드로 자동 변환
+      if (replaced === html && txt.includes("||")) {
+        const pTags = el.querySelectorAll("p");
+        pTags.forEach((p) => {
+          const pTxt = (p.textContent || "").trim();
+          if (pTxt.includes("||")) {
+            const lines = pTxt
+              .split(/\|\|/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+            if (lines.length >= 2) {
+              const wrapper = document.createElement("div");
+              wrapper.innerHTML = buildCardHtml(defaultChar, lines);
+              p.replaceWith(wrapper.firstElementChild);
+            }
+          }
+        });
+      } else if (replaced !== html) {
         el.innerHTML = replaced;
       }
     }
@@ -617,7 +659,6 @@ export function setup(ctx) {
     }
   }
 
-  // 실제 카톡 스타일 모달 생성
   function ensureModal() {
     if (document.getElementById("spindle-lumitalk-overlay")) return;
 
@@ -757,7 +798,6 @@ export function setup(ctx) {
         body.appendChild(groupEl);
       }
 
-      // 전송 대기열(큐) 묶음 표시
       if (queuedMessages.length > 0) {
         const qGroup = document.createElement("div");
         qGroup.className = "slt-msg-group is-me is-queued";
@@ -796,9 +836,10 @@ export function setup(ctx) {
     });
   }
 
+  // 대기열 카톡 묶음을 [카톡: 나]...[/카톡] 형식으로 메인 채팅창에 전송
   function sendQueuedMessages() {
     if (queuedMessages.length === 0) return;
-    const packed = `<talk sender="나">${queuedMessages.join(" || ")}</talk>`;
+    const packed = `[카톡: 나]${queuedMessages.join(" || ")}[/카톡]`;
     queuedMessages = [];
     closeModal();
 
