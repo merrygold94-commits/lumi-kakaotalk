@@ -60,7 +60,6 @@ export function setup(ctx) {
 
   function extractStoryTimeFromText(text) {
     if (!text) return "";
-    // "⏰ 시간 : 07:55", "시간: 오후 3:20", "시간 : 14:05" 등 다양한 상태창 형식 대응
     const ampmMatch = text.match(/(?:⏰\s*)?시간\s*[:：]\s*(오전|오후)\s*(\d{1,2})\s*[:：]\s*(\d{2})/);
     if (ampmMatch) {
       return `${ampmMatch[1]} ${parseInt(ampmMatch[2], 10)}:${ampmMatch[3]}`;
@@ -598,17 +597,17 @@ export function setup(ctx) {
     return `${window.location.pathname}${window.location.search}${window.location.hash}`;
   }
 
-  // 메시지 블록에서 순수 원문 추출 (렌더링된 시간 텍스트 오염 방지)
-  function getRawMessageText(el) {
+  // 메시지 블록에서 카톡 카드가 아닌 일반 지문 텍스트만 추출 (상태창 시간 읽기용)
+  function getNarrativeOnlyText(el) {
     const clone = el.cloneNode(true);
-    clone.querySelectorAll(".slt-inline-time, .slt-inline-name").forEach((n) => n.remove());
+    clone.querySelectorAll(".slt-inline-card").forEach((n) => n.remove());
     return clone.textContent || "";
   }
 
-  function parseTalkGroups(rawText, storyTime) {
+  function parseTalkGroupsFromText(rawText, storyTime, isUserMsg) {
     if (!rawText) return [];
     const groups = [];
-    const defaultChar = detectCharacterName();
+    const defaultChar = isUserMsg ? "나" : detectCharacterName();
 
     const bracketRegex = /\[카톡(?:\s*:\s*([^\]]+))?\]([\s\S]*?)\[\/카톡\]/gi;
     let match;
@@ -622,7 +621,7 @@ export function setup(ctx) {
       if (lines.length > 0) {
         groups.push({
           sender,
-          isMe: sender === "나",
+          isMe: sender === "나" || isUserMsg,
           lines,
           time: storyTime
         });
@@ -640,7 +639,7 @@ export function setup(ctx) {
           if (lines.length >= 2) {
             groups.push({
               sender: defaultChar,
-              isMe: false,
+              isMe: isUserMsg,
               lines,
               time: storyTime
             });
@@ -652,7 +651,7 @@ export function setup(ctx) {
     return groups;
   }
 
-  // 모든 채팅 메시지 블록을 순서대로 훑으면서 작중 시간(상태창)과 카톡을 매칭
+  // 이미 렌더링된 카드(.slt-inline-card)와 새로 들어온 원문 모두에서 카톡 내역 수집
   function collectCurrentRoomTalkGroups() {
     const sig = getRoomSignature();
     if (sig !== activeRoomSignature) {
@@ -678,16 +677,45 @@ export function setup(ctx) {
       if (seenNodes.has(el)) continue;
       seenNodes.add(el);
 
-      const raw = getRawMessageText(el);
-      const foundTime = extractStoryTimeFromText(raw);
+      const isUserMsg =
+        el.getAttribute("is_user") === "true" ||
+        el.classList.contains("user") ||
+        el.dataset?.role === "user";
+
+      const narrativeTxt = getNarrativeOnlyText(el);
+      const foundTime = extractStoryTimeFromText(narrativeTxt);
       if (foundTime) {
         latestStoryTime = foundTime;
       }
+      const effectiveTime = foundTime || latestStoryTime;
 
-      if (!raw.includes("[카톡") && !raw.includes("||")) continue;
+      // 1) 이미 화면에 카톡 카드로 변환된 블록이 있다면 거기서 직접 말풍선 추출
+      const renderedCards = el.querySelectorAll(".slt-inline-card");
+      if (renderedCards.length > 0) {
+        renderedCards.forEach((card) => {
+          const sender =
+            card.dataset.sender ||
+            card.querySelector(".slt-inline-name")?.textContent?.trim() ||
+            (card.querySelector(".slt-inline-group.is-me") ? "나" : detectCharacterName());
+          const lines = Array.from(card.querySelectorAll(".slt-inline-bubble"))
+            .map((b) => (b.textContent || "").trim())
+            .filter(Boolean);
+          if (lines.length > 0) {
+            allGroups.push({
+              sender,
+              isMe: sender === "나" || isUserMsg,
+              lines,
+              time: effectiveTime
+            });
+          }
+        });
+      }
 
-      const parsed = parseTalkGroups(raw, foundTime || latestStoryTime);
-      allGroups.push(...parsed);
+      // 2) 아직 카드로 변환되지 않은 원문([카톡] 또는 ||)이 있다면 파싱
+      if (narrativeTxt.includes("[카톡") || narrativeTxt.includes("||")) {
+        const parsed = parseTalkGroupsFromText(narrativeTxt, effectiveTime, isUserMsg);
+        allGroups.push(...parsed);
+      }
     }
     return allGroups;
   }
@@ -708,7 +736,7 @@ export function setup(ctx) {
       .join("");
 
     return `
-      <div class="slt-inline-card" onclick="window.__openSpindleLumiTalk && window.__openSpindleLumiTalk()">
+      <div class="slt-inline-card" data-sender="${escapeHtml(sender)}" onclick="window.__openSpindleLumiTalk && window.__openSpindleLumiTalk()">
         <div class="slt-inline-group ${isMe ? "is-me" : ""}">
           ${!isMe ? renderAvatarHtml(sender, "slt-inline-avatar") : ""}
           <div class="slt-inline-col">
@@ -720,7 +748,7 @@ export function setup(ctx) {
     `;
   }
 
-  // 지문 본문 내 [카톡] 카드를 스트리밍이 끝날 때까지 실시간 갱신 (뒤쪽 잘림 방지)
+  // 지문 본문 내 [카톡] 카드를 렌더링하고, 상태창 시간 및 스트리밍 추가분도 실시간 동기화
   function renderInlineTalkCards() {
     const containers = Array.from(
       document.querySelectorAll("article, [data-message-id], [class*='message' i]")
@@ -735,17 +763,23 @@ export function setup(ctx) {
     let latestStoryTime = "";
 
     for (const el of containers) {
-      const txt = getRawMessageText(el);
-      const foundTime = extractStoryTimeFromText(txt);
+      const isUserMsg =
+        el.getAttribute("is_user") === "true" ||
+        el.classList.contains("user") ||
+        el.dataset?.role === "user";
+
+      const narrativeTxt = getNarrativeOnlyText(el);
+      const foundTime = extractStoryTimeFromText(narrativeTxt);
       if (foundTime) {
         latestStoryTime = foundTime;
       }
+      const storyTime = foundTime || latestStoryTime;
 
-      // 이미 카드가 렌더링된 경우에도 상태창 시간이 뒤늦게 스트리밍으로 도착했다면 시간만 업데이트
-      const existingCard = el.querySelector(".slt-inline-card");
-      if (existingCard) {
-        if (foundTime) {
-          const lastRow = existingCard.querySelector(".slt-inline-row:last-child");
+      // 이미 카드가 있는 경우, 작중 시간 동기화
+      const existingCards = el.querySelectorAll(".slt-inline-card");
+      if (existingCards.length > 0 && storyTime) {
+        existingCards.forEach((card) => {
+          const lastRow = card.querySelector(".slt-inline-row:last-child");
           if (lastRow) {
             let timeSpan = lastRow.querySelector(".slt-inline-time");
             if (!timeSpan) {
@@ -753,25 +787,21 @@ export function setup(ctx) {
               timeSpan.className = "slt-inline-time";
               lastRow.appendChild(timeSpan);
             }
-            if (timeSpan.textContent !== foundTime) {
-              timeSpan.textContent = foundTime;
+            if (timeSpan.textContent !== storyTime) {
+              timeSpan.textContent = storyTime;
             }
           }
-        }
-        // 아직 닫히지 않은 [카톡] 태그나 새로 추가된 [카톡] 태그가 남아있는지 확인
-        if (!txt.includes("[카톡") && !txt.includes("||")) {
-          continue;
-        }
+        });
       }
 
-      if (!txt.includes("[카톡") && !txt.includes("||")) continue;
+      if (!narrativeTxt.includes("[카톡") && !narrativeTxt.includes("||")) continue;
 
-      const storyTime = foundTime || latestStoryTime;
+      const fallbackSender = isUserMsg ? "나" : defaultChar;
       const html = el.innerHTML;
       let replaced = html.replace(
         /\[카톡(?:\s*:\s*([^\]]+))?\]([\s\S]*?)\[\/카톡\]/gi,
         (_, senderRaw, bodyRaw) => {
-          const sender = (senderRaw || defaultChar).trim();
+          const sender = (senderRaw || fallbackSender).trim();
           const cleanText = bodyRaw
             .replace(/<br\s*\/?>/gi, "\n")
             .replace(/<[^>]+>/g, "")
@@ -785,7 +815,7 @@ export function setup(ctx) {
         }
       );
 
-      if (replaced === html && txt.includes("||")) {
+      if (replaced === html && narrativeTxt.includes("||")) {
         const pTags = el.querySelectorAll("p");
         pTags.forEach((p) => {
           if (p.closest(".slt-inline-card")) return;
@@ -797,7 +827,7 @@ export function setup(ctx) {
               .filter(Boolean);
             if (lines.length >= 2) {
               const wrapper = document.createElement("div");
-              wrapper.innerHTML = buildCardHtml(defaultChar, lines, storyTime);
+              wrapper.innerHTML = buildCardHtml(fallbackSender, lines, storyTime);
               p.replaceWith(wrapper.firstElementChild);
             }
           }
