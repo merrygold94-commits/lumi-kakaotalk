@@ -8,7 +8,10 @@ export function setup(ctx) {
   let queuedMessages = [];
   let lastReadCount = 0;
   let activeRoomSignature = "";
+  let cachedCharAvatarUrl = "";
+  let cachedCharName = "";
 
+  // 1. 캐릭터 이름 감지
   function detectCharacterName() {
     try {
       const blacklisted = /^(자료|메뉴|설정|채팅|목록|검색|프로필|추론|프리셋|연결|탐색기|배경화면|정규식|분기|테마|확장|횟수|weaver|loom|lumiverse|openrouter|gemini|claude|gpt|gemma)$/i;
@@ -44,6 +47,112 @@ export function setup(ctx) {
       }
     } catch (_) {}
     return "상대방";
+  }
+
+  // 2. 현재 채팅방 캐릭터 프로필 사진 자동 추출 (Spindle API + 화면 DOM 아바타 병행)
+  function scanAvatarFromDom(charName) {
+    try {
+      // (A) 상단 헤더 영역에 있는 작은 원형/사각 아바타 이미지 탐색
+      const headerImgs = Array.from(document.querySelectorAll("header img, nav img, div img")).filter((img) => {
+        if (img.closest("#spindle-lumitalk-overlay") || img.closest(".slt-inline-card")) return false;
+        const src = img.currentSrc || img.src || "";
+        if (!src || src.startsWith("data:image/svg")) return false;
+        const r = img.getBoundingClientRect();
+        return r.width >= 20 && r.width <= 52 && r.height >= 20 && r.height <= 52 && r.top >= 2 && r.top <= 62 && r.left <= window.innerWidth * 0.55;
+      });
+      if (headerImgs.length > 0) {
+        return headerImgs[0].currentSrc || headerImgs[0].src;
+      }
+
+      // (B) 채팅 본문 내 AI 캐릭터 메시지 옆 아바타 이미지 탐색
+      const msgBlocks = Array.from(document.querySelectorAll("article, [data-message-id], [class*='message' i]")).filter((el) => {
+        if (el.closest("#spindle-lumitalk-overlay")) return false;
+        const isUser =
+          el.getAttribute("is_user") === "true" ||
+          el.classList.contains("user") ||
+          el.dataset?.role === "user";
+        return !isUser;
+      });
+
+      for (let i = msgBlocks.length - 1; i >= 0; i--) {
+        const imgs = Array.from(msgBlocks[i].querySelectorAll("img")).filter((img) => {
+          if (img.closest(".slt-inline-card")) return false;
+          const src = img.currentSrc || img.src || "";
+          if (!src || src.startsWith("data:image/svg")) return false;
+          const r = img.getBoundingClientRect();
+          // 본문 삽화가 아닌 작은 프로필 아바타 크기(24~68px)만 선택
+          return r.width >= 24 && r.width <= 68 && r.height >= 24 && r.height <= 68 && Math.abs(r.width - r.height) <= 10;
+        });
+        if (imgs.length > 0) {
+          return imgs[0].currentSrc || imgs[0].src;
+        }
+      }
+    } catch (_) {}
+    return "";
+  }
+
+  async function resolveCharacterAvatar() {
+    const currentName = detectCharacterName();
+    if (currentName !== cachedCharName) {
+      cachedCharName = currentName;
+      cachedCharAvatarUrl = "";
+    }
+
+    // 1) 화면 DOM에서 먼저 즉시 찾기
+    const domUrl = scanAvatarFromDom(currentName);
+    if (domUrl) {
+      cachedCharAvatarUrl = domUrl;
+      applyAvatarToRenderedCards(domUrl);
+    }
+
+    // 2) Spindle API로 캐릭터 공식 이미지 조회
+    try {
+      let activeChat = null;
+      if (typeof ctx?.getActiveChat === "function") {
+        activeChat = await ctx.getActiveChat().catch(() => null);
+      }
+      const charId = activeChat?.characterId || activeChat?.character_id;
+      if (charId && typeof ctx?.characters?.get === "function") {
+        const charObj = await ctx.characters.get(charId).catch(() => null);
+        if (charObj) {
+          const directUrl = charObj.avatarUrl || charObj.avatar_url || charObj.avatar;
+          if (typeof directUrl === "string" && (directUrl.startsWith("http") || directUrl.startsWith("/") || directUrl.startsWith("data:"))) {
+            cachedCharAvatarUrl = directUrl;
+            applyAvatarToRenderedCards(directUrl);
+            return directUrl;
+          }
+          const imgId = charObj.image_id || charObj.avatarImageId || charObj.avatar_image_id;
+          if (imgId && typeof ctx?.images?.get === "function") {
+            const imgObj = await ctx.images.get(imgId, { specificity: "thumb" }).catch(() => null);
+            if (imgObj?.url) {
+              cachedCharAvatarUrl = imgObj.url;
+              applyAvatarToRenderedCards(imgObj.url);
+              return imgObj.url;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+
+    return cachedCharAvatarUrl;
+  }
+
+  // 비동기로 프사 URL이 확보되면 이미 그려진 카드들의 아바타도 즉시 이미지로 교체
+  function applyAvatarToRenderedCards(url) {
+    if (!url) return;
+    document.querySelectorAll(".slt-inline-avatar, .slt-msg-avatar").forEach((box) => {
+      if (box.dataset.avatarApplied === url) return;
+      box.dataset.avatarApplied = url;
+      box.innerHTML = `<img src="${escapeHtml(url)}" alt="프로필" />`;
+    });
+  }
+
+  function renderAvatarHtml(sender, avatarClass) {
+    const isMainChar = sender !== "나" && (!cachedCharName || cachedCharName === "상대방" || sender.includes(cachedCharName) || cachedCharName.includes(sender));
+    if (isMainChar && cachedCharAvatarUrl) {
+      return `<div class="${avatarClass}" data-avatar-applied="${escapeHtml(cachedCharAvatarUrl)}"><img src="${escapeHtml(cachedCharAvatarUrl)}" alt="${escapeHtml(sender)}" /></div>`;
+    }
+    return `<div class="${avatarClass}">${escapeHtml(sender.charAt(0))}</div>`;
   }
 
   function injectStyles() {
@@ -113,9 +222,9 @@ export function setup(ctx) {
         justify-content: flex-end;
       }
       .slt-inline-avatar {
-        width: 34px;
-        height: 34px;
-        border-radius: 13px;
+        width: 36px;
+        height: 36px;
+        border-radius: 14px;
         background: #ffffff;
         color: #191919;
         font-weight: 800;
@@ -124,7 +233,14 @@ export function setup(ctx) {
         align-items: center;
         justify-content: center;
         flex-shrink: 0;
-        box-shadow: 0 1px 2px rgba(0,0,0,0.1);
+        overflow: hidden;
+        box-shadow: 0 1px 2px rgba(0,0,0,0.12);
+      }
+      .slt-inline-avatar img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
       }
       .slt-inline-col {
         display: flex;
@@ -275,7 +391,14 @@ export function setup(ctx) {
         align-items: center;
         justify-content: center;
         flex-shrink: 0;
+        overflow: hidden;
         box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+      }
+      .slt-msg-avatar img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
       }
       .slt-msg-col {
         display: flex;
@@ -466,13 +589,11 @@ export function setup(ctx) {
     return `${window.location.pathname}${window.location.search}${window.location.hash}`;
   }
 
-  // [카톡: 보낸사람] 내용[/카톡] 형식 파싱 (루미버스 HTML 살균기 우회)
   function parseTalkGroups(rawText) {
     if (!rawText) return [];
     const groups = [];
     const defaultChar = detectCharacterName();
 
-    // 1) [카톡: 이름] ... [/카톡] 또는 [카톡] ... [/카톡]
     const bracketRegex = /\[카톡(?:\s*:\s*([^\]]+))?\]([\s\S]*?)\[\/카톡\]/gi;
     let match;
     while ((match = bracketRegex.exec(rawText)) !== null) {
@@ -492,7 +613,6 @@ export function setup(ctx) {
       }
     }
 
-    // 2) 혹시 기존에 <talk>가 벗겨져서 '||'만 남은 문단 호환 지원
     if (groups.length === 0 && rawText.includes("||")) {
       const paras = rawText.split(/\n+/);
       for (const p of paras) {
@@ -516,7 +636,6 @@ export function setup(ctx) {
     return groups;
   }
 
-  // 현재 채팅방/분기 메시지에서 카톡 대화 내역 수집
   function collectCurrentRoomTalkGroups() {
     const sig = getRoomSignature();
     if (sig !== activeRoomSignature) {
@@ -551,7 +670,6 @@ export function setup(ctx) {
 
   function buildCardHtml(sender, lines) {
     const isMe = sender === "나";
-    const initial = sender.charAt(0);
     const timeStr = formatKoreanNow();
 
     const rowsHtml = lines
@@ -569,7 +687,7 @@ export function setup(ctx) {
     return `
       <div class="slt-inline-card" onclick="window.__openSpindleLumiTalk && window.__openSpindleLumiTalk()">
         <div class="slt-inline-group ${isMe ? "is-me" : ""}">
-          ${!isMe ? `<div class="slt-inline-avatar">${escapeHtml(initial)}</div>` : ""}
+          ${!isMe ? renderAvatarHtml(sender, "slt-inline-avatar") : ""}
           <div class="slt-inline-col">
             ${!isMe ? `<div class="slt-inline-name">${escapeHtml(sender)}</div>` : ""}
             ${rowsHtml}
@@ -579,7 +697,6 @@ export function setup(ctx) {
     `;
   }
 
-  // 지문(채팅 본문) 내 [카톡: 이름]...[/카톡] (및 || 호환 문단)을 실제 카톡 카드로 변환
   function renderInlineTalkCards() {
     const containers = Array.from(
       document.querySelectorAll("article, [data-message-id], [class*='message' i]")
@@ -617,7 +734,6 @@ export function setup(ctx) {
         }
       );
 
-      // 기존 <talk>가 벗겨져 '||'만 남은 <p> 문단도 카톡 카드로 자동 변환
       if (replaced === html && txt.includes("||")) {
         const pTags = el.querySelectorAll("p");
         pTags.forEach((p) => {
@@ -788,7 +904,7 @@ export function setup(ctx) {
           groupEl.innerHTML = `<div class="slt-msg-col">${rowsHtml}</div>`;
         } else {
           groupEl.innerHTML = `
-            <div class="slt-msg-avatar">${escapeHtml(grp.sender.charAt(0))}</div>
+            ${renderAvatarHtml(grp.sender, "slt-msg-avatar")}
             <div class="slt-msg-col">
               <div class="slt-msg-sender">${escapeHtml(grp.sender)}</div>
               ${rowsHtml}
@@ -836,7 +952,6 @@ export function setup(ctx) {
     });
   }
 
-  // 대기열 카톡 묶음을 [카톡: 나]...[/카톡] 형식으로 메인 채팅창에 전송
   function sendQueuedMessages() {
     if (queuedMessages.length === 0) return;
     const packed = `[카톡: 나]${queuedMessages.join(" || ")}[/카톡]`;
@@ -873,11 +988,12 @@ export function setup(ctx) {
     }, 90);
   }
 
-  function openModal() {
+  async function openModal() {
     ensureModal();
     renderModalBody();
     const overlay = document.getElementById("spindle-lumitalk-overlay");
     if (overlay) overlay.style.display = "flex";
+    await resolveCharacterAvatar();
   }
 
   function closeModal() {
@@ -889,6 +1005,7 @@ export function setup(ctx) {
 
   function injectIntoTopHeader() {
     injectStyles();
+    void resolveCharacterAvatar();
     renderInlineTalkCards();
 
     const existingBtn = document.getElementById("spindle-lumitalk-btn");
@@ -967,7 +1084,7 @@ export function setup(ctx) {
     talkBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      openModal();
+      void openModal();
     });
 
     parent.insertBefore(talkBtn, iconBox);
