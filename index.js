@@ -1,221 +1,468 @@
 export function setup(ctx) {
-  if (typeof window.__spindleLumiTalkCleanup === "function") {
+  if (typeof window.__spindlePresetSwitcherCleanup === "function") {
     try {
-      window.__spindleLumiTalkCleanup();
+      window.__spindlePresetSwitcherCleanup();
     } catch (_) {}
   }
 
-  const READ_COUNT_PREFIX = "spindle_lumitalk_read_v1_";
-  let queuedMessages = [];
-  let activeRoomKey = "";
-  let lastReadCount = 0;
-  let cachedCharAvatarUrl = "";
-  let cachedCharName = "";
+  const STORAGE_KEY = "spindle_impersonation_full_v3";
+  const ACTIVE_MODE_KEY = "spindle_impersonation_active_v3";
+  const AUTO_CHARS_KEY = "spindle_impersonation_chars_v3";
 
-  function detectCharacterName() {
+  let isApplying = false;
+  let lastAutoCharId = "";
+
+  const DEFAULT_MODES = {
+    off: {
+      label: "사칭 X (일반)",
+      profileId: "",
+      presetName: "",
+      summaryProfileId: ""
+    },
+    on: {
+      label: "사칭 O (유저사칭)",
+      profileId: "",
+      presetName: "",
+      summaryProfileId: ""
+    }
+  };
+
+  function loadModes() {
     try {
-      const blacklisted = /^(자료|메뉴|설정|채팅|목록|검색|프로필|추론|프리셋|연결|탐색기|배경화면|정규식|분기|테마|확장|횟수|weaver|loom|lumiverse|openrouter|gemini|claude|gpt|gemma)$/i;
-      const isInvalid = (str) => {
-        if (!str || str.length < 2 || str.length > 20) return true;
-        if (blacklisted.test(str)) return true;
-        if (/^[\d\s.,:/"'=\-+#@!?()[\]{}]+$/.test(str)) return true;
-        return false;
-      };
-
-      const topTexts = Array.from(document.querySelectorAll("header *, nav *, div, span, h1, h2, h3, p")).filter((el) => {
-        if (el.children.length > 0) return false;
-        if (el.closest("article, [data-message-id], [class*='message' i], #spindle-lumitalk-overlay, textarea")) return false;
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && r.top >= 2 && r.top <= 56 && r.left >= 32 && r.left <= window.innerWidth * 0.65;
-      });
-
-      for (const el of topTexts) {
-        const txt = (el.textContent || "").trim();
-        if (isInvalid(txt)) continue;
-        const parentTxt = (el.parentElement?.parentElement?.innerText || "").trim();
-        if (parentTxt.includes("·") || /gemini|claude|gpt|argon|flash|carbon|gemma/i.test(parentTxt)) {
-          return txt;
-        }
-      }
-      if (document.title) {
-        const t = document.title.split(/[-|·]/)[0].trim();
-        if (!isInvalid(t)) return t;
-      }
-      for (const el of topTexts) {
-        const txt = (el.textContent || "").trim();
-        if (!isInvalid(txt) && /[가-힣a-zA-Z]/.test(txt)) return txt;
-      }
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+      if (saved && saved.off && saved.on) return saved;
     } catch (_) {}
-    return "상대방";
+    return JSON.parse(JSON.stringify(DEFAULT_MODES));
   }
 
-  function getRoomKey() {
-    const pathPart = `${window.location.pathname || ""}${window.location.search || ""}${window.location.hash || ""}`.trim();
-    const charName = detectCharacterName();
-    return READ_COUNT_PREFIX + encodeURIComponent(`${pathPart}::${charName}`);
-  }
-
-  function loadSavedReadCount(roomKey) {
+  function saveModes(modes) {
     try {
-      const n = parseInt(localStorage.getItem(roomKey) || "0", 10);
-      return Number.isNaN(n) ? 0 : Math.max(0, n);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(modes));
+    } catch (_) {}
+  }
+
+  function getActiveMode() {
+    try {
+      return localStorage.getItem(ACTIVE_MODE_KEY) === "on" ? "on" : "off";
     } catch (_) {
-      return 0;
+      return "off";
     }
   }
 
-  function saveReadCount(roomKey, count) {
-    if (!roomKey) return;
+  function setActiveMode(mode) {
     try {
-      localStorage.setItem(roomKey, String(Math.max(0, count)));
+      localStorage.setItem(ACTIVE_MODE_KEY, mode);
+    } catch (_) {}
+    updateTopButtonUI();
+  }
+
+  function loadAutoChars() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(AUTO_CHARS_KEY) || "[]");
+      return Array.isArray(raw) ? raw : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function saveAutoChars(list) {
+    try {
+      localStorage.setItem(AUTO_CHARS_KEY, JSON.stringify(list));
     } catch (_) {}
   }
 
-  function syncRoomState() {
-    const key = getRoomKey();
-    if (key !== activeRoomKey) {
-      activeRoomKey = key;
-      queuedMessages = [];
-      lastReadCount = loadSavedReadCount(activeRoomKey);
+  function showToast(msg, duration = 3200) {
+    let toast = document.getElementById("spindle-ps-toast");
+    if (!toast) {
+      toast = document.createElement("div");
+      toast.id = "spindle-ps-toast";
+      toast.style.cssText = `
+        position: fixed; bottom: 84px; left: 50%; transform: translateX(-50%);
+        z-index: 2147483647; background: rgba(24, 24, 32, 0.96); color: #f3f4f6;
+        border: 1px solid rgba(167, 139, 250, 0.5); border-radius: 999px;
+        padding: 8px 16px; font-size: 12.5px; font-weight: 600;
+        box-shadow: 0 8px 24px rgba(0,0,0,0.5); pointer-events: none;
+        transition: opacity 0.2s; white-space: nowrap;
+      `;
+      document.documentElement.appendChild(toast);
     }
+    toast.textContent = msg;
+    toast.style.opacity = "1";
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => {
+      toast.style.opacity = "0";
+    }, duration);
   }
 
-  function format24ToKorean(hh, mm) {
-    const h = parseInt(hh, 10);
-    if (Number.isNaN(h)) return `${hh}:${mm}`;
-    const ampm = h < 12 ? "오전" : "오후";
-    const hour12 = h % 12 === 0 ? 12 : h % 12;
-    return `${ampm} ${hour12}:${mm}`;
-  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const norm = (s) => (s || "").replace(/\s+/g, "").toLowerCase();
 
-  function extractStoryTimeFromText(text) {
-    if (!text) return "";
-    const ampmMatch = text.match(/(?:⏰\s*)?시간\s*[:：]\s*(오전|오후)\s*(\d{1,2})\s*[:：]\s*(\d{2})/);
-    if (ampmMatch) {
-      return `${ampmMatch[1]} ${parseInt(ampmMatch[2], 10)}:${ampmMatch[3]}`;
+  function setReactSelectValue(sel, value) {
+    if (!sel) return false;
+    const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value")?.set;
+    if (nativeSetter) {
+      nativeSetter.call(sel, value);
+    } else {
+      sel.value = value;
     }
-    const h24Match = text.match(/(?:⏰\s*)?시간\s*[:：]\s*(\d{1,2})\s*[:：]\s*(\d{2})/);
-    if (h24Match) {
-      return format24ToKorean(h24Match[1], h24Match[2]);
-    }
-    return "";
+    sel.dispatchEvent(new Event("input", { bubbles: true }));
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
   }
 
-  function extractStoryDateFromText(text) {
-    if (!text) return "";
-    const krDateMatch = text.match(/(?:📅\s*)?날짜\s*[:：]\s*(\d{4}년\s*\d{1,2}월\s*\d{1,2}일(?:\s*[월화수목금토일]요일)?)/);
-    if (krDateMatch) return krDateMatch[1].trim();
-    const isoDateMatch = text.match(/(?:📅\s*)?날짜\s*[:：]\s*(\d{4}[-/.]\d{1,2}[-/.]\d{1,2})/);
-    if (isoDateMatch) return isoDateMatch[1].trim();
-    return "";
-  }
+  function triggerReactClick(el) {
+    if (!el) return false;
+    let cur = el;
+    let invoked = false;
 
-  function scanAvatarFromDom() {
-    try {
-      const headerImgs = Array.from(document.querySelectorAll("header img, nav img, div img")).filter((img) => {
-        if (img.closest("#spindle-lumitalk-overlay, .slt-inline-card, textarea")) return false;
-        const src = img.currentSrc || img.src || "";
-        if (!src || src.startsWith("data:image/svg")) return false;
-        const r = img.getBoundingClientRect();
-        return r.width >= 20 && r.width <= 52 && r.height >= 20 && r.height <= 52 && r.top >= 2 && r.top <= 62 && r.left <= window.innerWidth * 0.55;
-      });
-      if (headerImgs.length > 0) return headerImgs[0].currentSrc || headerImgs[0].src;
-
-      const msgBlocks = Array.from(document.querySelectorAll("article, [data-message-id], [class*='message' i]")).filter((el) => {
-        if (el.closest("#spindle-lumitalk-overlay, textarea")) return false;
-        const isUser =
-          el.getAttribute("is_user") === "true" ||
-          el.classList.contains("user") ||
-          el.dataset?.role === "user";
-        return !isUser;
-      });
-
-      for (let i = msgBlocks.length - 1; i >= 0; i--) {
-        const imgs = Array.from(msgBlocks[i].querySelectorAll("img")).filter((img) => {
-          if (img.closest(".slt-inline-card, textarea")) return false;
-          const src = img.currentSrc || img.src || "";
-          if (!src || src.startsWith("data:image/svg")) return false;
-          const r = img.getBoundingClientRect();
-          return r.width >= 24 && r.width <= 68 && r.height >= 24 && r.height <= 68 && Math.abs(r.width - r.height) <= 10;
-        });
-        if (imgs.length > 0) return imgs[0].currentSrc || imgs[0].src;
+    while (cur && cur !== document.body) {
+      const propKey = Object.keys(cur).find((k) => k.startsWith("__reactProps$"));
+      if (propKey && cur[propKey]) {
+        const props = cur[propKey];
+        const fakeEvent = {
+          preventDefault() {},
+          stopPropagation() {},
+          target: cur,
+          currentTarget: cur,
+          button: 0,
+          buttons: 1,
+          type: "click",
+          nativeEvent: new MouseEvent("click", { bubbles: true })
+        };
+        if (typeof props.onPointerDown === "function") {
+          try { props.onPointerDown({ ...fakeEvent, type: "pointerdown" }); invoked = true; } catch (_) {}
+        }
+        if (typeof props.onMouseDown === "function") {
+          try { props.onMouseDown({ ...fakeEvent, type: "mousedown" }); invoked = true; } catch (_) {}
+        }
+        if (typeof props.onClick === "function") {
+          try { props.onClick(fakeEvent); invoked = true; } catch (_) {}
+        }
+        if (invoked) break;
       }
+      cur = cur.parentElement;
+    }
+
+    try {
+      el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }));
+      el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+      el.click();
     } catch (_) {}
-    return "";
+
+    return invoked;
   }
 
-  async function resolveCharacterAvatar() {
-    const currentName = detectCharacterName();
-    if (currentName !== cachedCharName) {
-      cachedCharName = currentName;
-      cachedCharAvatarUrl = "";
-    }
-
-    const domUrl = scanAvatarFromDom();
-    if (domUrl) {
-      cachedCharAvatarUrl = domUrl;
-      applyAvatarToRenderedCards(domUrl);
-    }
-
-    try {
-      let activeChat = null;
-      if (typeof ctx?.getActiveChat === "function") {
-        activeChat = await ctx.getActiveChat().catch(() => null);
+  // 카톡 확장과 동일한 하단 채팅 입력창 감지 (메인 대화방 여부 판별)
+  function getBottomTextarea() {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const textareas = Array.from(document.querySelectorAll("textarea")).filter((el) => {
+      if (el.closest("#spindle-ghost-panel, #spindle-ghost-cfg-modal, #spindle-lumitalk-overlay, #spindle-ps-overlay")) {
+        return false;
       }
-      const charId = activeChat?.characterId || activeChat?.character_id;
-      if (charId && typeof ctx?.characters?.get === "function") {
-        const charObj = await ctx.characters.get(charId).catch(() => null);
-        if (charObj) {
-          const directUrl = charObj.avatarUrl || charObj.avatar_url || charObj.avatar;
-          if (typeof directUrl === "string" && (directUrl.startsWith("http") || directUrl.startsWith("/") || directUrl.startsWith("data:"))) {
-            cachedCharAvatarUrl = directUrl;
-            applyAvatarToRenderedCards(directUrl);
-            return directUrl;
+      if (el.offsetParent === null && window.getComputedStyle(el).position !== "fixed") return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 120 && r.height > 0 && r.top > vh * 0.4 && r.bottom <= vh + 10 && r.left >= -5 && r.right <= vw + 5;
+    });
+    if (textareas.length === 0) return null;
+    textareas.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+    return textareas[textareas.length - 1];
+  }
+
+  async function getActiveCharacterInfo() {
+    try {
+      const active = await ctx.state?.get("chat.active");
+      const charId = active?.characterId || active?.character_id || "";
+      let charName = active?.characterName || active?.name || "";
+      if (!charName && charId && typeof ctx.characters?.get === "function") {
+        const ch = await ctx.characters.get(charId);
+        charName = ch?.name || "";
+      }
+      return { charId, charName };
+    } catch (_) {
+      return { charId: "", charName: "" };
+    }
+  }
+
+  function isSettingsDrawerOpen() {
+    return Boolean(
+      Array.from(document.querySelectorAll("*")).find((el) => {
+        if (el.closest("#spindle-ps-overlay")) return false;
+        if (el.children.length > 0) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return false;
+        const t = (el.textContent || "").trim();
+        return t === "Weaver" || t === "Council";
+      })
+    );
+  }
+
+  async function ensureSettingsModalOpen() {
+    if (isSettingsDrawerOpen()) return false;
+
+    const topButtons = Array.from(document.querySelectorAll("button, [role='button']")).filter((btn) => {
+      if (btn.closest("#spindle-ps-btn, #spindle-lumitalk-btn, #spindle-ps-overlay")) return false;
+      const r = btn.getBoundingClientRect();
+      return r.width > 0 && r.top >= 0 && r.top <= 64 && r.left >= window.innerWidth * 0.84;
+    });
+
+    if (topButtons.length > 0) {
+      triggerReactClick(topButtons[topButtons.length - 1]);
+      for (let i = 0; i < 12; i++) {
+        await sleep(100);
+        if (isSettingsDrawerOpen()) return true;
+      }
+    }
+    return false;
+  }
+
+  async function clickSettingsTopTab(tabLabel) {
+    const allLeaves = Array.from(document.querySelectorAll("*")).filter((el) => {
+      if (el.closest("#spindle-ps-overlay")) return false;
+      if (el.children.length > 0) return false;
+      return (el.textContent || "").trim() === tabLabel;
+    });
+
+    for (const leaf of allLeaves) {
+      const btn = leaf.closest("button, [role='tab'], [role='button']") || leaf;
+      const r = btn.getBoundingClientRect();
+      if (r.top >= 0 && r.top <= 135) {
+        let p = btn.parentElement;
+        while (p && p !== document.body) {
+          if (p.scrollWidth > p.clientWidth) {
+            p.scrollLeft = Math.max(0, btn.offsetLeft - 40);
+            break;
           }
-          const imgId = charObj.image_id || charObj.avatarImageId || charObj.avatar_image_id;
-          if (imgId && typeof ctx?.images?.get === "function") {
-            const imgObj = await ctx.images.get(imgId, { specificity: "thumb" }).catch(() => null);
-            if (imgObj?.url) {
-              cachedCharAvatarUrl = imgObj.url;
-              applyAvatarToRenderedCards(imgObj.url);
-              return imgObj.url;
-            }
-          }
+          p = p.parentElement;
+        }
+        await sleep(80);
+        triggerReactClick(btn);
+        await sleep(340);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function pickFromOpenedMenu(keyword, beforeNodes, triggerEl) {
+    const kw = norm(keyword);
+    if (!kw) return false;
+
+    for (let attempt = 0; attempt < 9; attempt++) {
+      const selects = Array.from(document.querySelectorAll("select")).filter(
+        (s) => !s.closest("#spindle-ps-overlay")
+      );
+      for (const sel of selects) {
+        const opt = Array.from(sel.options).find((o) => norm(o.text).includes(kw));
+        if (opt) {
+          setReactSelectValue(sel, opt.value);
+          await sleep(220);
+          return true;
         }
       }
-    } catch (_) {}
 
-    return cachedCharAvatarUrl;
-  }
+      const allElems = Array.from(document.querySelectorAll("*")).filter((el) => {
+        if (el.closest("#spindle-ps-overlay")) return false;
+        if (triggerEl && (el === triggerEl || triggerEl.contains(el))) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < 30 || r.height < 14) return false;
+        const txt = norm(el.innerText || el.textContent || "");
+        return txt.includes(kw) && txt.length <= kw.length + 45;
+      });
 
-  function applyAvatarToRenderedCards(url) {
-    if (!url) return;
-    document.querySelectorAll(".slt-inline-avatar, .slt-msg-avatar").forEach((box) => {
-      if (box.dataset.avatarApplied === url) return;
-      box.dataset.avatarApplied = url;
-      box.innerHTML = `<img src="${escapeHtml(url)}" alt="프로필" />`;
-    });
-  }
+      const newlyRendered = allElems.filter((el) => !beforeNodes.has(el));
+      const candidates = newlyRendered.length > 0 ? newlyRendered : allElems;
 
-  function renderAvatarHtml(sender, avatarClass) {
-    const isMainChar =
-      sender !== "나" &&
-      (!cachedCharName ||
-        cachedCharName === "상대방" ||
-        sender.includes(cachedCharName) ||
-        cachedCharName.includes(sender));
-    if (isMainChar && cachedCharAvatarUrl) {
-      return `<div class="${avatarClass}" data-avatar-applied="${escapeHtml(cachedCharAvatarUrl)}"><img src="${escapeHtml(cachedCharAvatarUrl)}" alt="${escapeHtml(sender)}" /></div>`;
+      if (candidates.length > 0) {
+        candidates.sort((a, b) => (a.textContent || "").length - (b.textContent || "").length);
+        const leaf = candidates[0];
+        let clickTarget = leaf;
+        let cur = leaf;
+        while (cur && cur !== document.body) {
+          const pk = Object.keys(cur).find((k) => k.startsWith("__reactProps$"));
+          if (pk && typeof cur[pk]?.onClick === "function") {
+            clickTarget = cur;
+            break;
+          }
+          cur = cur.parentElement;
+        }
+        triggerReactClick(clickTarget);
+        await sleep(300);
+        return true;
+      }
+
+      await sleep(130);
     }
-    return `<div class="${avatarClass}">${escapeHtml(sender.charAt(0))}</div>`;
+    return false;
   }
 
+  // 1) Loom 프리셋 전환
+  async function switchLoomPreset(presetName) {
+    if (!presetName || !presetName.trim()) return null;
+    const tabOk = await clickSettingsTopTab("프리셋");
+    if (!tabOk) return false;
+
+    const kw = norm(presetName);
+    const selects = Array.from(document.querySelectorAll("select")).filter(
+      (s) => !s.closest("#spindle-ps-overlay")
+    );
+    for (const sel of selects) {
+      const opt = Array.from(sel.options).find((o) => norm(o.text).includes(kw));
+      if (opt) {
+        setReactSelectValue(sel, opt.value);
+        await sleep(250);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // 2) 요약 전용 연결 프로필 전환
+  async function switchSummaryProfile(profileName) {
+    if (!profileName || !profileName.trim()) return null;
+    const tabOk = await clickSettingsTopTab("요약");
+    if (!tabOk) return false;
+
+    const kw = norm(profileName);
+
+    const hasConnLabel = () =>
+      Array.from(document.querySelectorAll("*")).some(
+        (el) => !el.closest("#spindle-ps-overlay") && el.children.length === 0 && (el.textContent || "").trim() === "연결 프로필"
+      );
+
+    if (!hasConnLabel()) {
+      const dedicatedLeaf = Array.from(document.querySelectorAll("*")).find(
+        (el) => !el.closest("#spindle-ps-overlay") && el.children.length === 0 && (el.textContent || "").trim() === "전용 연결"
+      );
+      if (dedicatedLeaf) {
+        triggerReactClick(dedicatedLeaf.closest("button, [role='button']") || dedicatedLeaf);
+        await sleep(320);
+      }
+    }
+
+    const selects = Array.from(document.querySelectorAll("select")).filter(
+      (s) => !s.closest("#spindle-ps-overlay")
+    );
+    for (const sel of selects) {
+      const opt = Array.from(sel.options).find((o) => norm(o.text).includes(kw));
+      if (opt) {
+        setReactSelectValue(sel, opt.value);
+        await sleep(250);
+        return true;
+      }
+    }
+
+    const lbl = Array.from(document.querySelectorAll("*")).find(
+      (el) => !el.closest("#spindle-ps-overlay") && el.children.length === 0 && (el.textContent || "").trim() === "연결 프로필"
+    );
+    if (!lbl) return false;
+
+    lbl.scrollIntoView?.({ block: "center", inline: "nearest" });
+    await sleep(120);
+    const lblRect = lbl.getBoundingClientRect();
+
+    const triggerCandidates = Array.from(
+      document.querySelectorAll("button, [role='combobox'], [role='button'], [aria-haspopup], div")
+    ).filter((el) => {
+      if (el.closest("#spindle-ps-overlay")) return false;
+      if (el === lbl || el.contains(lbl)) return false;
+      const r = el.getBoundingClientRect();
+      return r.width >= 150 && r.height >= 34 && r.height <= 95 && r.top >= lblRect.bottom - 4 && r.top <= lblRect.bottom + 95;
+    });
+
+    if (triggerCandidates.length === 0) return false;
+    triggerCandidates.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+    const trigger = triggerCandidates[0];
+
+    const beforeNodes = new Set(document.querySelectorAll("*"));
+    triggerReactClick(trigger);
+    await sleep(280);
+    return await pickFromOpenedMenu(profileName, beforeNodes, trigger);
+  }
+
+  async function applyMode(modeKey) {
+    const modes = loadModes();
+    const cfg = modes[modeKey];
+    if (!cfg || isApplying) return;
+
+    if (!cfg.profileId && !cfg.presetName && !cfg.summaryProfileId) {
+      showToast(`⚠️ [${cfg.label}] 설정이 비어있습니다. 먼저 지정해 주세요.`);
+      await openModal();
+      return;
+    }
+
+    isApplying = true;
+    showToast(`⏳ [${cfg.label}] 전환 중...`, 2200);
+
+    try {
+      const profiles = (await ctx.connections?.list()) || [];
+      const status = [];
+
+      if (cfg.profileId) {
+        const target = profiles.find((p) => p.id === cfg.profileId);
+        if (target) {
+          if (typeof ctx.connections?.setActiveAcknowledged === "function") {
+            await ctx.connections.setActiveAcknowledged(target.id);
+          } else {
+            await ctx.connections.setActive(target.id);
+          }
+          status.push(`대화:${target.name}`);
+        }
+      }
+
+      const needModal = Boolean(cfg.presetName || cfg.summaryProfileId);
+      let openedByUs = false;
+
+      if (needModal) {
+        openedByUs = await ensureSettingsModalOpen();
+
+        if (cfg.presetName) {
+          const okPreset = await switchLoomPreset(cfg.presetName);
+          status.push(`프리셋:${okPreset ? cfg.presetName : "실패"}`);
+        }
+
+        if (cfg.summaryProfileId) {
+          const sumTarget = profiles.find((p) => p.id === cfg.summaryProfileId);
+          if (sumTarget) {
+            const okSum = await switchSummaryProfile(sumTarget.name);
+            status.push(`요약:${okSum ? sumTarget.name : "실패"}`);
+          }
+        }
+
+        if (openedByUs) {
+          const closeBtn = Array.from(document.querySelectorAll("button")).find((btn) => {
+            if (btn.closest("#spindle-ps-overlay")) return false;
+            const r = btn.getBoundingClientRect();
+            const txt = (btn.textContent || "").trim();
+            return (
+              r.width > 0 &&
+              r.top >= 80 &&
+              r.top <= 170 &&
+              r.left >= window.innerWidth * 0.8 &&
+              (txt === "✕" || txt === "×" || btn.querySelector("svg"))
+            );
+          });
+          if (closeBtn) triggerReactClick(closeBtn);
+          else document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+        }
+      }
+
+      setActiveMode(modeKey);
+      showToast(`✅ [${cfg.label}] ${status.join(" · ")}`, 3600);
+    } catch (err) {
+      showToast(`❌ 전환 실패: ${err?.message || err}`);
+    } finally {
+      isApplying = false;
+    }
+  }
+
+  // 카톡 버튼(#spindle-lumitalk-btn)과 동일한 32x32 규격과 톤앤매너
   function injectStyles() {
-    if (document.getElementById("spindle-lumitalk-style")) return;
+    if (document.getElementById("spindle-ps-style")) return;
     const style = document.createElement("style");
-    style.id = "spindle-lumitalk-style";
+    style.id = "spindle-ps-style";
     style.textContent = `
-      #spindle-lumitalk-btn {
+      #spindle-ps-btn {
         position: relative;
         background: transparent;
         border: 1px solid transparent;
@@ -231,952 +478,325 @@ export function setup(ctx) {
         cursor: pointer;
         flex-shrink: 0;
         touch-action: manipulation;
-        transition: background 0.15s;
+        transition: background 0.15s, border-color 0.15s, color 0.15s;
       }
-      #spindle-lumitalk-btn:hover {
-        background: rgba(254, 229, 0, 0.16);
+      #spindle-ps-btn:hover {
+        background: rgba(255, 255, 255, 0.08);
       }
-      #spindle-lumitalk-badge {
+      #spindle-ps-btn.mode-on {
+        color: #c4b5fd !important;
+        background: rgba(139, 92, 246, 0.16);
+        border-color: rgba(139, 92, 246, 0.35);
+      }
+      #spindle-ps-btn .sps-badge {
         position: absolute;
-        top: 1px;
-        right: 1px;
-        min-width: 14px;
-        height: 14px;
-        padding: 0 3px;
-        border-radius: 99px;
-        background: #ff4d4f;
-        color: #fff;
-        font-size: 9.5px;
+        bottom: 2px;
+        right: 2px;
+        font-size: 8.5px;
         font-weight: 800;
-        line-height: 14px;
-        text-align: center;
-        display: none;
+        line-height: 1;
+        letter-spacing: -0.3px;
         pointer-events: none;
       }
-
-      /* 지문 내 인라인 카드 (날짜 배지 없이 깔끔하게 표시) */
-      .slt-inline-card {
-        margin: 12px 0;
-        padding: 12px 13px;
-        border-radius: 16px;
-        background: #bacee0;
-        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
-        font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
-        cursor: pointer;
-        transition: transform 0.12s;
-      }
-      .slt-inline-card:active {
-        transform: scale(0.99);
-      }
-      .slt-inline-group {
-        display: flex;
-        align-items: flex-start;
-        gap: 8px;
-      }
-      .slt-inline-group.is-me {
-        justify-content: flex-end;
-      }
-      .slt-inline-avatar {
-        width: 36px;
-        height: 36px;
-        border-radius: 14px;
-        background: #ffffff;
-        color: #191919;
-        font-weight: 800;
-        font-size: 14px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        flex-shrink: 0;
-        overflow: hidden;
-        box-shadow: 0 1px 2px rgba(0,0,0,0.12);
-      }
-      .slt-inline-avatar img {
-        width: 100%;
-        height: 100%;
-        object-fit: cover;
-        display: block;
-      }
-      .slt-inline-col {
-        display: flex;
-        flex-direction: column;
-        gap: 5px;
-        max-width: 82%;
-      }
-      .slt-inline-name {
-        font-size: 11.5px;
-        font-weight: 600;
-        color: rgba(0, 0, 0, 0.72);
-        margin-bottom: -1px;
-      }
-      .slt-inline-row {
-        display: flex;
-        align-items: flex-end;
-        gap: 5px;
-      }
-      .slt-inline-group.is-me .slt-inline-row {
-        flex-direction: row-reverse;
-      }
-      .slt-inline-bubble {
-        padding: 8px 12px;
-        border-radius: 14px;
-        background: #ffffff;
-        color: #191919;
-        font-size: 13.5px;
-        line-height: 1.42;
-        word-break: break-word;
-        box-shadow: 0 1px 1px rgba(0, 0, 0, 0.06);
-      }
-      .slt-inline-group.is-me .slt-inline-bubble {
-        background: #fee500;
-      }
-      .slt-inline-time {
-        font-size: 10px;
-        color: rgba(0, 0, 0, 0.55);
-        white-space: nowrap;
-        flex-shrink: 0;
-      }
-
-      /* 카톡 팝업 창 */
-      #spindle-lumitalk-overlay {
+      #spindle-ps-overlay {
         position: fixed !important;
         inset: 0 !important;
         z-index: 2147483646 !important;
-        background: rgba(0, 0, 0, 0.65) !important;
-        backdrop-filter: blur(4px) !important;
+        background: rgba(10, 10, 14, 0.8) !important;
+        backdrop-filter: blur(6px) !important;
         display: none;
         align-items: center;
         justify-content: center;
-        padding: 12px;
+        padding: 16px;
         box-sizing: border-box;
       }
-      #spindle-lumitalk-modal {
+      #spindle-ps-modal {
         width: 100%;
-        max-width: 390px;
-        height: 84vh;
-        max-height: 700px;
-        border-radius: 22px;
-        background: #bacee0;
+        max-width: 380px;
+        max-height: 86vh;
+        background: #1b1a22;
+        border: 1px solid rgba(255,255,255,0.12);
+        border-radius: 18px;
+        padding: 18px;
+        color: #f3f4f6;
         display: flex;
         flex-direction: column;
-        overflow: hidden;
-        box-shadow: 0 22px 54px rgba(0, 0, 0, 0.75);
-        font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
-      }
-
-      .slt-kakao-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding: 12px 14px;
-        background: #bacee0;
-        color: #191919;
-        flex-shrink: 0;
-      }
-      .slt-kh-left {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        min-width: 0;
-      }
-      .slt-kh-back {
-        border: none;
-        background: transparent;
-        color: #191919;
-        padding: 4px;
-        cursor: pointer;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-      }
-      .slt-kh-title {
-        font-size: 16px;
-        font-weight: 700;
-        color: #191919;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      .slt-kh-right {
-        display: flex;
-        align-items: center;
         gap: 12px;
-        color: #191919;
-        opacity: 0.85;
-      }
-
-      .slt-modal-body {
-        flex: 1;
         overflow-y: auto;
-        overscroll-behavior: contain;
-        -webkit-overflow-scrolling: touch;
-        padding: 6px 12px 14px 12px;
+        font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
+        box-shadow: 0 20px 50px rgba(0,0,0,0.7);
+      }
+      .sps-box {
+        background: #24222e;
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 13px;
+        padding: 12px;
         display: flex;
         flex-direction: column;
-        gap: 10px;
+        gap: 7px;
       }
-      .slt-date-divider {
-        align-self: center;
-        margin: 4px 0;
-        padding: 4px 12px;
-        border-radius: 999px;
-        background: rgba(0, 0, 0, 0.16);
-        color: #ffffff;
+      .sps-lbl {
         font-size: 11px;
-        font-weight: 600;
+        color: #9ca3af;
+        margin-bottom: -3px;
       }
-      .slt-empty-notice {
-        margin: auto;
-        text-align: center;
-        color: rgba(0, 0, 0, 0.68);
-        font-size: 12.5px;
-        line-height: 1.55;
-        background: rgba(255, 255, 255, 0.45);
-        padding: 15px 18px;
-        border-radius: 14px;
-      }
-
-      .slt-msg-group {
-        display: flex;
-        align-items: flex-start;
-        gap: 8px;
-      }
-      .slt-msg-group.is-me {
-        justify-content: flex-end;
-      }
-      .slt-msg-avatar {
-        width: 36px;
-        height: 36px;
-        border-radius: 14px;
-        background: #ffffff;
-        color: #191919;
-        font-weight: 800;
-        font-size: 14px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        flex-shrink: 0;
-        overflow: hidden;
-        box-shadow: 0 1px 2px rgba(0,0,0,0.08);
-      }
-      .slt-msg-avatar img {
+      .sps-select, .sps-input {
         width: 100%;
-        height: 100%;
-        object-fit: cover;
-        display: block;
-      }
-      .slt-msg-col {
-        display: flex;
-        flex-direction: column;
-        gap: 5px;
-        max-width: 78%;
-      }
-      .slt-msg-sender {
-        font-size: 12px;
-        font-weight: 500;
-        color: rgba(0, 0, 0, 0.72);
-        margin-bottom: -1px;
-      }
-      .slt-msg-bubble-row {
-        display: flex;
-        align-items: flex-end;
-        gap: 5px;
-      }
-      .slt-msg-group.is-me .slt-msg-bubble-row {
-        flex-direction: row-reverse;
-      }
-      .slt-msg-bubble {
-        padding: 8px 12px;
-        border-radius: 14px;
-        background: #ffffff;
-        color: #191919;
-        font-size: 13.5px;
-        line-height: 1.42;
-        word-break: break-word;
-        box-shadow: 0 1px 1px rgba(0, 0, 0, 0.05);
-      }
-      .slt-msg-group.is-me .slt-msg-bubble {
-        background: #fee500;
-      }
-      .slt-msg-group.is-queued .slt-msg-bubble {
-        opacity: 0.9;
-        border: 1.5px dashed rgba(0, 0, 0, 0.35);
-      }
-      .slt-msg-time {
-        font-size: 10px;
-        color: rgba(0, 0, 0, 0.55);
-        white-space: nowrap;
-        flex-shrink: 0;
-        margin-bottom: 1px;
-      }
-      .slt-del-queue {
-        border: none;
-        background: rgba(0, 0, 0, 0.16);
-        color: #191919;
-        border-radius: 50%;
-        width: 17px;
-        height: 17px;
-        font-size: 10px;
-        line-height: 17px;
-        text-align: center;
-        cursor: pointer;
-        padding: 0;
-        flex-shrink: 0;
-      }
-
-      .slt-modal-footer {
-        background: #ffffff;
-        padding: 7px 10px 10px 10px;
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        flex-shrink: 0;
-      }
-      .slt-queue-bar {
-        display: none;
-        align-items: center;
-        justify-content: space-between;
-        background: #fff9db;
-        border: 1px solid #fcc419;
-        border-radius: 10px;
-        padding: 6px 10px;
-        font-size: 12px;
-        font-weight: 600;
-        color: #191919;
-      }
-      .slt-send-batch-btn {
-        border: none;
-        background: #fee500;
-        color: #191919;
-        font-weight: 800;
-        font-size: 12px;
-        padding: 5px 11px;
-        border-radius: 7px;
-        cursor: pointer;
-      }
-      .slt-kakao-input-bar {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-      }
-      .slt-plus-btn {
-        width: 30px;
-        height: 30px;
-        border-radius: 50%;
-        border: none;
-        background: #f1f3f5;
-        color: #495057;
-        font-size: 20px;
-        line-height: 1;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        flex-shrink: 0;
-        cursor: default;
-      }
-      .slt-capsule {
-        flex: 1;
-        display: flex;
-        align-items: center;
-        background: #f1f3f5;
-        border-radius: 20px;
-        padding: 4px 6px 4px 13px;
-        gap: 6px;
-      }
-      #slt-input {
-        flex: 1;
-        border: none;
-        background: transparent;
-        font-size: 13.5px;
-        color: #191919;
+        box-sizing: border-box;
+        background: #1a1822;
+        border: 1px solid rgba(255,255,255,0.14);
+        border-radius: 9px;
+        padding: 8px 10px;
+        color: #ffffff;
+        font-size: 12.5px;
         outline: none;
-        min-width: 0;
       }
-      #slt-input::placeholder {
-        color: #adb5bd;
-      }
-      .slt-emoji-icon {
-        color: #868e96;
-        display: flex;
-        align-items: center;
-        flex-shrink: 0;
-      }
-      #slt-add-btn {
-        border: none;
-        border-radius: 14px;
-        padding: 5px 11px;
-        background: #fee500;
-        color: #191919;
-        font-weight: 800;
-        font-size: 12px;
+      .sps-select:focus, .sps-input:focus { border-color: #8b5cf6; }
+      .sps-mini-btn {
+        border: 1px solid rgba(255,255,255,0.15);
+        background: rgba(255,255,255,0.06);
+        color: #e5e7eb;
+        border-radius: 8px;
+        padding: 5px 9px;
+        font-size: 11.5px;
+        font-weight: 600;
         cursor: pointer;
-        white-space: nowrap;
-        flex-shrink: 0;
+      }
+      .sps-apply-btn {
+        border: none;
+        background: #8b5cf6;
+        color: #ffffff;
+        border-radius: 8px;
+        padding: 6px 11px;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      .sps-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        background: rgba(139, 92, 246, 0.2);
+        border: 1px solid rgba(139, 92, 246, 0.45);
+        color: #ddd6fe;
+        border-radius: 999px;
+        padding: 3px 9px;
+        font-size: 11.5px;
       }
     `;
     document.head.appendChild(style);
   }
 
-  function escapeHtml(str) {
-    return (str || "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
-
-  function getBottomTextarea() {
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const textareas = Array.from(document.querySelectorAll("textarea")).filter((el) => {
-      if (el.closest("#spindle-ghost-panel, #spindle-ghost-cfg-modal, #spindle-lumitalk-overlay")) {
-        return false;
-      }
-      if (el.offsetParent === null && window.getComputedStyle(el).position !== "fixed") return false;
-      const r = el.getBoundingClientRect();
-      return r.width > 120 && r.height > 0 && r.top > vh * 0.4 && r.bottom <= vh + 10 && r.left >= -5 && r.right <= vw + 5;
-    });
-    if (textareas.length === 0) return null;
-    textareas.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
-    return textareas[textareas.length - 1];
-  }
-
-  function isEditableTarget(el) {
-    if (!el) return false;
-    if (el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.isContentEditable) return true;
-    if (el.closest("textarea, input, [contenteditable='true'], [role='dialog']")) return true;
-    return false;
-  }
-
-  function getNarrativeOnlyText(el) {
-    const clone = el.cloneNode(true);
-    clone.querySelectorAll(".slt-inline-card, textarea, input").forEach((n) => n.remove());
-    return clone.textContent || "";
-  }
-
-  function parseTalkGroupsFromText(rawText, storyTime, storyDate, isUserMsg) {
-    if (!rawText) return [];
-    const groups = [];
-    const defaultChar = isUserMsg ? "나" : detectCharacterName();
-
-    const bracketRegex = /\[카톡(?:\s*:\s*([^\]]+))?\]([\s\S]*?)\[\/카톡\]/gi;
-    let match;
-    while ((match = bracketRegex.exec(rawText)) !== null) {
-      const sender = (match[1] || defaultChar).trim();
-      const body = match[2].trim();
-      const lines = body
-        .split(/\n+|\|\|/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      if (lines.length > 0) {
-        groups.push({
-          sender,
-          isMe: sender === "나" || isUserMsg,
-          lines,
-          time: storyTime,
-          date: storyDate
-        });
-      }
+  function updateTopButtonUI() {
+    const btn = document.getElementById("spindle-ps-btn");
+    if (!btn) return;
+    const isOn = getActiveMode() === "on";
+    btn.className = isOn ? "mode-on" : "mode-off";
+    if (!isOn && btn.dataset.defaultColor) {
+      btn.style.color = btn.dataset.defaultColor;
     }
 
-    if (groups.length === 0 && rawText.includes("||")) {
-      const paras = rawText.split(/\n+/);
-      for (const p of paras) {
-        if (p.includes("||")) {
-          const lines = p
-            .split(/\|\|/)
-            .map((s) => s.trim())
-            .filter(Boolean);
-          if (lines.length >= 2) {
-            groups.push({
-              sender: defaultChar,
-              isMe: isUserMsg,
-              lines,
-              time: storyTime,
-              date: storyDate
-            });
-          }
-        }
-      }
-    }
-
-    return groups;
-  }
-
-  function collectCurrentRoomTalkGroups() {
-    syncRoomState();
-
-    const allGroups = [];
-    const blocks = Array.from(
-      document.querySelectorAll("article, [data-message-id], [class*='message' i]")
-    ).filter((el) => {
-      if (el.closest("#spindle-lumitalk-overlay, #spindle-ghost-panel")) return false;
-      if (el.parentElement?.closest("article, [data-message-id]")) return false;
-      const r = el.getBoundingClientRect();
-      return r.width > 80 && r.height > 15;
-    });
-
-    const seenNodes = new Set();
-    let latestStoryTime = "";
-    let latestStoryDate = "";
-
-    for (const el of blocks) {
-      if (seenNodes.has(el)) continue;
-      seenNodes.add(el);
-
-      const isUserMsg =
-        el.getAttribute("is_user") === "true" ||
-        el.classList.contains("user") ||
-        el.dataset?.role === "user";
-
-      const narrativeTxt = getNarrativeOnlyText(el);
-      const foundTime = extractStoryTimeFromText(narrativeTxt);
-      const foundDate = extractStoryDateFromText(narrativeTxt);
-      if (foundTime) latestStoryTime = foundTime;
-      if (foundDate) latestStoryDate = foundDate;
-
-      const effectiveTime = foundTime || latestStoryTime;
-      const effectiveDate = foundDate || latestStoryDate;
-
-      const renderedCards = el.querySelectorAll(".slt-inline-card");
-      if (renderedCards.length > 0) {
-        renderedCards.forEach((card) => {
-          const sender =
-            card.dataset.sender ||
-            card.querySelector(".slt-inline-name")?.textContent?.trim() ||
-            (card.querySelector(".slt-inline-group.is-me") ? "나" : detectCharacterName());
-          const lines = Array.from(card.querySelectorAll(".slt-inline-bubble"))
-            .map((b) => (b.textContent || "").trim())
-            .filter(Boolean);
-          if (lines.length > 0) {
-            allGroups.push({
-              sender,
-              isMe: sender === "나" || isUserMsg,
-              lines,
-              time: effectiveTime,
-              date: card.dataset.date || effectiveDate
-            });
-          }
-        });
-      }
-
-      if (narrativeTxt.includes("[카톡") || narrativeTxt.includes("||")) {
-        const parsed = parseTalkGroupsFromText(narrativeTxt, effectiveTime, effectiveDate, isUserMsg);
-        allGroups.push(...parsed);
-      }
-    }
-    return allGroups;
-  }
-
-  // 지문 인라인 카드에는 날짜 배지를 출력하지 않고 시간만 표기 (날짜는 data-date에만 보관해 카톡방에서만 표시)
-  function buildCardHtml(sender, lines, storyTime, storyDate) {
-    const isMe = sender === "나";
-
-    const rowsHtml = lines
-      .map((line, idx) => {
-        const isLast = idx === lines.length - 1;
-        return `
-          <div class="slt-inline-row">
-            <div class="slt-inline-bubble">${escapeHtml(line)}</div>
-            ${isLast && storyTime ? `<span class="slt-inline-time">${escapeHtml(storyTime)}</span>` : ""}
-          </div>
-        `;
-      })
-      .join("");
-
-    return `
-      <div class="slt-inline-card" data-sender="${escapeHtml(sender)}" data-date="${escapeHtml(storyDate || "")}" onclick="window.__openSpindleLumiTalk && window.__openSpindleLumiTalk()">
-        <div class="slt-inline-group ${isMe ? "is-me" : ""}">
-          ${!isMe ? renderAvatarHtml(sender, "slt-inline-avatar") : ""}
-          <div class="slt-inline-col">
-            ${!isMe ? `<div class="slt-inline-name">${escapeHtml(sender)}</div>` : ""}
-            ${rowsHtml}
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  function renderInlineTalkCards() {
-    if (document.querySelector("textarea:focus, [role='dialog'] textarea")) {
-      updateBadge();
-      return;
-    }
-
-    const containers = Array.from(
-      document.querySelectorAll("article, [data-message-id], [class*='message' i]")
-    ).filter((el) => {
-      if (isEditableTarget(el)) return false;
-      if (el.querySelector("textarea, input")) return false;
-      if (el.closest("#spindle-lumitalk-overlay, #spindle-ghost-panel")) return false;
-      if (el.parentElement?.closest("article, [data-message-id]")) return false;
-      const r = el.getBoundingClientRect();
-      return r.width > 80 && r.height > 15;
-    });
-
-    const defaultChar = detectCharacterName();
-    let latestStoryTime = "";
-    let latestStoryDate = "";
-
-    for (const el of containers) {
-      const isUserMsg =
-        el.getAttribute("is_user") === "true" ||
-        el.classList.contains("user") ||
-        el.dataset?.role === "user";
-
-      const narrativeTxt = getNarrativeOnlyText(el);
-      const foundTime = extractStoryTimeFromText(narrativeTxt);
-      const foundDate = extractStoryDateFromText(narrativeTxt);
-      if (foundTime) latestStoryTime = foundTime;
-      if (foundDate) latestStoryDate = foundDate;
-
-      const storyTime = foundTime || latestStoryTime;
-      const storyDate = foundDate || latestStoryDate;
-
-      const existingCards = el.querySelectorAll(".slt-inline-card");
-      if (existingCards.length > 0) {
-        existingCards.forEach((card) => {
-          // 혹시 이전 버전에서 지문 카드 안에 붙어 있던 날짜 배지가 있다면 제거
-          card.querySelector(".slt-inline-date-badge")?.remove();
-          if (storyDate && !card.dataset.date) {
-            card.dataset.date = storyDate;
-          }
-          if (storyTime) {
-            const lastRow = card.querySelector(".slt-inline-row:last-child");
-            if (lastRow) {
-              let timeSpan = lastRow.querySelector(".slt-inline-time");
-              if (!timeSpan) {
-                timeSpan = document.createElement("span");
-                timeSpan.className = "slt-inline-time";
-                lastRow.appendChild(timeSpan);
-              }
-              if (timeSpan.textContent !== storyTime) {
-                timeSpan.textContent = storyTime;
-              }
-            }
-          }
-        });
-      }
-
-      if (!narrativeTxt.includes("[카톡") && !narrativeTxt.includes("||")) continue;
-
-      const fallbackSender = isUserMsg ? "나" : defaultChar;
-      const html = el.innerHTML;
-      let replaced = html.replace(
-        /\[카톡(?:\s*:\s*([^\]]+))?\]([\s\S]*?)\[\/카톡\]/gi,
-        (_, senderRaw, bodyRaw) => {
-          const sender = (senderRaw || fallbackSender).trim();
-          const cleanText = bodyRaw
-            .replace(/<br\s*\/?>/gi, "\n")
-            .replace(/<[^>]+>/g, "")
-            .trim();
-          const lines = cleanText
-            .split(/\n+|\|\|/)
-            .map((s) => s.trim())
-            .filter(Boolean);
-          if (!lines.length) return "";
-          return buildCardHtml(sender, lines, storyTime, storyDate);
-        }
-      );
-
-      if (replaced === html && narrativeTxt.includes("||")) {
-        const pTags = el.querySelectorAll("p");
-        pTags.forEach((p) => {
-          if (p.closest(".slt-inline-card, textarea, input")) return;
-          const pTxt = (p.textContent || "").trim();
-          if (pTxt.includes("||")) {
-            const lines = pTxt
-              .split(/\|\|/)
-              .map((s) => s.trim())
-              .filter(Boolean);
-            if (lines.length >= 2) {
-              const wrapper = document.createElement("div");
-              wrapper.innerHTML = buildCardHtml(fallbackSender, lines, storyTime, storyDate);
-              p.replaceWith(wrapper.firstElementChild);
-            }
-          }
-        });
-      } else if (replaced !== html) {
-        el.innerHTML = replaced;
-      }
-    }
-
-    updateBadge();
-  }
-
-  function getIncomingLineCount(groups) {
-    return groups
-      .filter((g) => !g.isMe)
-      .reduce((acc, g) => acc + g.lines.length, 0);
-  }
-
-  function updateBadge() {
-    syncRoomState();
-    const badge = document.getElementById("spindle-lumitalk-badge");
-    if (!badge) return;
-
-    const groups = collectCurrentRoomTalkGroups();
-    const incomingCount = getIncomingLineCount(groups);
-
-    if (incomingCount < lastReadCount) {
-      lastReadCount = incomingCount;
-      saveReadCount(activeRoomKey, lastReadCount);
-    }
-
-    const unread = Math.max(0, incomingCount - lastReadCount);
-    if (unread > 0) {
-      badge.textContent = String(unread);
-      badge.style.display = "block";
+    if (isOn) {
+      btn.innerHTML = `
+        <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24"
+             fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+          <circle cx="9" cy="7" r="4"/>
+          <path d="M22 21v-2a4 4 0 0 0-3-3.87"/>
+          <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+        </svg>
+        <span class="sps-badge">O</span>
+      `;
     } else {
-      badge.style.display = "none";
+      btn.innerHTML = `
+        <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24"
+             fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/>
+          <circle cx="12" cy="7" r="4"/>
+        </svg>
+        <span class="sps-badge">X</span>
+      `;
     }
   }
 
   function ensureModal() {
-    if (document.getElementById("spindle-lumitalk-overlay")) return;
-
+    if (document.getElementById("spindle-ps-overlay")) return;
     const overlay = document.createElement("div");
-    overlay.id = "spindle-lumitalk-overlay";
+    overlay.id = "spindle-ps-overlay";
     overlay.innerHTML = `
-      <div id="spindle-lumitalk-modal">
-        <div class="slt-kakao-header">
-          <div class="slt-kh-left">
-            <button type="button" class="slt-kh-back" id="slt-close-btn" title="닫기">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/>
-              </svg>
-            </button>
-            <span class="slt-kh-title" id="slt-room-title">카카오톡</span>
-          </div>
-          <div class="slt-kh-right">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
-            </svg>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/>
-            </svg>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
-            </svg>
-          </div>
+      <div id="spindle-ps-modal">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span style="font-size:16px; font-weight:700;">사칭 O / X 일괄 스왑</span>
+          <button type="button" id="sps-close-btn" style="background:transparent; border:none; color:#9ca3af; font-size:20px; cursor:pointer;">✕</button>
         </div>
 
-        <div class="slt-modal-body" id="slt-modal-body"></div>
+        <div style="font-size:12px; color:#9ca3af; line-height:1.45;">
+          대화창 상단 아이콘을 <b>짧게 터치하면 즉시 전환</b>되고, <b>길게 누르면</b> 이 설정창이 열립니다.
+        </div>
 
-        <div class="slt-modal-footer">
-          <div class="slt-queue-bar" id="slt-queue-bar">
-            <span id="slt-queue-count">보낼 카톡 0개 대기 중</span>
-            <button type="button" class="slt-send-batch-btn" id="slt-send-batch-btn">한 번에 보내고 답장 받기 ✦</button>
+        <div class="sps-box">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <span style="font-weight:700; font-size:13.5px; color:#e5e7eb;">사칭 X (일반 모드)</span>
+            <button type="button" class="sps-apply-btn" id="sps-run-off">적용</button>
           </div>
-          <div class="slt-kakao-input-bar">
-            <button type="button" class="slt-plus-btn" title="첨부">+</button>
-            <div class="slt-capsule">
-              <input type="text" id="slt-input" placeholder="메시지 입력" autocomplete="off" />
-              <span class="slt-emoji-icon">
-                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/>
-                </svg>
-              </span>
-              <button type="button" id="slt-add-btn">추가</button>
-            </div>
+          <span class="sps-lbl">대화 모델 프로필</span>
+          <select class="sps-select" id="sps-off-profile"></select>
+          <span class="sps-lbl">Loom 프리셋 이름 (일부 글자만 적어도 일치)</span>
+          <input class="sps-input" id="sps-off-preset" placeholder="예: 커스텀 프리셋" />
+          <span class="sps-lbl">요약 전용 연결 프로필</span>
+          <select class="sps-select" id="sps-off-sum"></select>
+        </div>
+
+        <div class="sps-box" style="border-color: rgba(139,92,246,0.35);">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <span style="font-weight:700; font-size:13.5px; color:#c4b5fd;">사칭 O (유저사칭 모드)</span>
+            <button type="button" class="sps-apply-btn" id="sps-run-on">적용</button>
           </div>
+          <span class="sps-lbl">대화 모델 프로필</span>
+          <select class="sps-select" id="sps-on-profile"></select>
+          <span class="sps-lbl">Loom 프리셋 이름 (일부 글자만 적어도 일치)</span>
+          <input class="sps-input" id="sps-on-preset" placeholder="예: 유저 사칭" />
+          <span class="sps-lbl">요약 전용 연결 프로필</span>
+          <select class="sps-select" id="sps-on-sum"></select>
+        </div>
+
+        <button type="button" class="sps-apply-btn" id="sps-save-all" style="width:100%; padding:10px; font-size:13px;">
+          설정 저장하기
+        </button>
+
+        <div class="sps-box">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <span style="font-size:12.5px; font-weight:700; color:#d1d5db;">유저사칭 캐릭터 (입장 시 자동 사칭O)</span>
+            <button type="button" class="sps-mini-btn" id="sps-add-cur-char">+ 현재 캐릭터 추가</button>
+          </div>
+          <div id="sps-char-chips" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:2px;"></div>
         </div>
       </div>
     `;
     document.documentElement.appendChild(overlay);
 
     overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) closeModal();
+      if (e.target === overlay) overlay.style.display = "none";
     });
-    overlay.querySelector("#slt-close-btn").addEventListener("click", closeModal);
+    overlay.querySelector("#sps-close-btn").addEventListener("click", () => {
+      overlay.style.display = "none";
+    });
 
-    const input = overlay.querySelector("#slt-input");
-    const addBtn = overlay.querySelector("#slt-add-btn");
-
-    const pushToQueue = () => {
-      const val = input.value.trim();
-      if (!val) return;
-      queuedMessages.push(val);
-      input.value = "";
-      renderModalBody();
-      input.focus();
+    const readInputsToStorage = () => {
+      const m = loadModes();
+      m.off.profileId = overlay.querySelector("#sps-off-profile").value;
+      m.off.presetName = overlay.querySelector("#sps-off-preset").value.trim();
+      m.off.summaryProfileId = overlay.querySelector("#sps-off-sum").value;
+      m.on.profileId = overlay.querySelector("#sps-on-profile").value;
+      m.on.presetName = overlay.querySelector("#sps-on-preset").value.trim();
+      m.on.summaryProfileId = overlay.querySelector("#sps-on-sum").value;
+      saveModes(m);
     };
 
-    addBtn.addEventListener("click", pushToQueue);
-    input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.isComposing) {
-        e.preventDefault();
-        pushToQueue();
-      }
+    overlay.querySelector("#sps-save-all").addEventListener("click", () => {
+      readInputsToStorage();
+      showToast("💾 저장되었습니다!");
     });
 
-    overlay.querySelector("#slt-send-batch-btn").addEventListener("click", sendQueuedMessages);
-  }
+    overlay.querySelector("#sps-run-off").addEventListener("click", async () => {
+      readInputsToStorage();
+      overlay.style.display = "none";
+      await applyMode("off");
+    });
 
-  function renderModalBody() {
-    syncRoomState();
-    const body = document.getElementById("slt-modal-body");
-    const titleEl = document.getElementById("slt-room-title");
-    const queueBar = document.getElementById("slt-queue-bar");
-    const queueCount = document.getElementById("slt-queue-count");
-    if (!body) return;
+    overlay.querySelector("#sps-run-on").addEventListener("click", async () => {
+      readInputsToStorage();
+      overlay.style.display = "none";
+      await applyMode("on");
+    });
 
-    const charName = detectCharacterName();
-    if (titleEl) {
-      titleEl.textContent = charName;
-    }
-
-    const groups = collectCurrentRoomTalkGroups();
-    lastReadCount = getIncomingLineCount(groups);
-    saveReadCount(activeRoomKey, lastReadCount);
-    updateBadge();
-
-    body.innerHTML = "";
-
-    if (groups.length === 0 && queuedMessages.length === 0) {
-      body.innerHTML = `
-        <div class="slt-empty-notice">
-          아직 주고받은 카톡이 없습니다.<br/><br/>
-          아래 입력창에서 보낼 말을 여러 번 <b>[추가]</b>한 뒤<br/>
-          <b>[한 번에 보내고 답장 받기 ✦]</b>를 누르면<br/>
-          1턴 비용으로 연속 카톡을 보낼 수 있습니다.
-        </div>
-      `;
-    } else {
-      let lastRenderedDate = "";
-      for (const grp of groups) {
-        if (grp.date && grp.date !== lastRenderedDate) {
-          lastRenderedDate = grp.date;
-          const dateDiv = document.createElement("div");
-          dateDiv.className = "slt-date-divider";
-          dateDiv.textContent = grp.date;
-          body.appendChild(dateDiv);
-        }
-
-        const groupEl = document.createElement("div");
-        groupEl.className = `slt-msg-group ${grp.isMe ? "is-me" : ""}`;
-
-        const rowsHtml = grp.lines
-          .map((line, idx) => {
-            const isLast = idx === grp.lines.length - 1;
-            return `
-              <div class="slt-msg-bubble-row">
-                <div class="slt-msg-bubble">${escapeHtml(line)}</div>
-                ${isLast && grp.time ? `<span class="slt-msg-time">${escapeHtml(grp.time)}</span>` : ""}
-              </div>
-            `;
-          })
-          .join("");
-
-        if (grp.isMe) {
-          groupEl.innerHTML = `<div class="slt-msg-col">${rowsHtml}</div>`;
-        } else {
-          groupEl.innerHTML = `
-            ${renderAvatarHtml(grp.sender, "slt-msg-avatar")}
-            <div class="slt-msg-col">
-              <div class="slt-msg-sender">${escapeHtml(grp.sender)}</div>
-              ${rowsHtml}
-            </div>
-          `;
-        }
-        body.appendChild(groupEl);
+    const renderChips = () => {
+      const box = overlay.querySelector("#sps-char-chips");
+      const chars = loadAutoChars();
+      if (chars.length === 0) {
+        box.innerHTML = `<span style="font-size:11.5px; color:#6b7280;">등록된 캐릭터 없음 (상단 아이콘 터치로 수동 스왑 가능)</span>`;
+        return;
       }
-
-      if (queuedMessages.length > 0) {
-        const qGroup = document.createElement("div");
-        qGroup.className = "slt-msg-group is-me is-queued";
-        const col = document.createElement("div");
-        col.className = "slt-msg-col";
-
-        queuedMessages.forEach((text, idx) => {
-          const row = document.createElement("div");
-          row.className = "slt-msg-bubble-row";
-          row.innerHTML = `
-            <div class="slt-msg-bubble">${escapeHtml(text)}</div>
-            <button type="button" class="slt-del-queue" title="삭제">✕</button>
-          `;
-          row.querySelector(".slt-del-queue").addEventListener("click", (e) => {
-            e.stopPropagation();
-            queuedMessages.splice(idx, 1);
-            renderModalBody();
-          });
-          col.appendChild(row);
+      box.innerHTML = "";
+      chars.forEach((item) => {
+        const chip = document.createElement("span");
+        chip.className = "sps-chip";
+        chip.innerHTML = `${item.name || item.id} <b style="cursor:pointer; margin-left:3px;">✕</b>`;
+        chip.querySelector("b").addEventListener("click", () => {
+          saveAutoChars(loadAutoChars().filter((x) => x.id !== item.id));
+          renderChips();
         });
-
-        qGroup.appendChild(col);
-        body.appendChild(qGroup);
-      }
-    }
-
-    if (queuedMessages.length > 0) {
-      queueBar.style.display = "flex";
-      queueCount.textContent = `보낼 카톡 ${queuedMessages.length}개 대기 중`;
-    } else {
-      queueBar.style.display = "none";
-    }
-
-    requestAnimationFrame(() => {
-      body.scrollTop = body.scrollHeight;
-    });
-  }
-
-  function sendQueuedMessages() {
-    if (queuedMessages.length === 0) return;
-    const packed = `[카톡: 나]${queuedMessages.join(" || ")}[/카톡]`;
-    queuedMessages = [];
-    closeModal();
-
-    const textarea = getBottomTextarea();
-    if (!textarea) return;
-
-    const proto = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value");
-    if (proto && proto.set) {
-      proto.set.call(textarea, packed);
-    } else {
-      textarea.value = packed;
-    }
-    textarea.dispatchEvent(new Event("input", { bubbles: true }));
-    textarea.dispatchEvent(new Event("change", { bubbles: true }));
-
-    setTimeout(() => {
-      const tRect = textarea.getBoundingClientRect();
-      const buttons = Array.from(document.querySelectorAll("button, [role='button']")).filter((btn) => {
-        if (btn.closest("#spindle-lumitalk-overlay, #spindle-ghost-panel")) return false;
-        const bRect = btn.getBoundingClientRect();
-        return (
-          bRect.width > 0 &&
-          bRect.top >= tRect.top - 20 &&
-          bRect.bottom <= tRect.bottom + 25 &&
-          bRect.left >= Math.min(tRect.right - 20, window.innerWidth * 0.75)
-        );
+        box.appendChild(chip);
       });
-      if (buttons.length > 0) {
-        buttons[buttons.length - 1].click();
+    };
+
+    overlay.querySelector("#sps-add-cur-char").addEventListener("click", async () => {
+      const { charId, charName } = await getActiveCharacterInfo();
+      if (!charId) {
+        showToast("현재 채팅방 캐릭터 정보를 찾지 못했습니다.");
+        return;
       }
-    }, 90);
+      const list = loadAutoChars();
+      if (!list.some((x) => x.id === charId)) {
+        list.push({ id: charId, name: charName || charId.slice(0, 8) });
+        saveAutoChars(list);
+        renderChips();
+        showToast(`[${charName || "현재 캐릭터"}] 자동 전환 목록에 추가됨`);
+      }
+    });
+
+    overlay._refresh = async () => {
+      const profiles = (await ctx.connections?.list()) || [];
+      const m = loadModes();
+
+      const buildOptions = (selectedId, emptyLabel) => {
+        let html = `<option value="">${emptyLabel}</option>`;
+        profiles.forEach((p) => {
+          const sel = p.id === selectedId ? "selected" : "";
+          html += `<option value="${p.id}" ${sel}>${p.name} (${p.model})</option>`;
+        });
+        return html;
+      };
+
+      overlay.querySelector("#sps-off-profile").innerHTML = buildOptions(m.off.profileId, "-- 대화 모델 선택 --");
+      overlay.querySelector("#sps-off-sum").innerHTML = buildOptions(m.off.summaryProfileId, "-- 요약 전용 연결 선택 --");
+      overlay.querySelector("#sps-on-profile").innerHTML = buildOptions(m.on.profileId, "-- 대화 모델 선택 --");
+      overlay.querySelector("#sps-on-sum").innerHTML = buildOptions(m.on.summaryProfileId, "-- 요약 전용 연결 선택 --");
+
+      overlay.querySelector("#sps-off-preset").value = m.off.presetName || "";
+      overlay.querySelector("#sps-on-preset").value = m.on.presetName || "";
+      renderChips();
+    };
   }
 
   async function openModal() {
     ensureModal();
-    renderModalBody();
-    const overlay = document.getElementById("spindle-lumitalk-overlay");
-    if (overlay) overlay.style.display = "flex";
-    await resolveCharacterAvatar();
+    const overlay = document.getElementById("spindle-ps-overlay");
+    await overlay._refresh?.();
+    overlay.style.display = "flex";
   }
 
-  function closeModal() {
-    const overlay = document.getElementById("spindle-lumitalk-overlay");
-    if (overlay) overlay.style.display = "none";
+  async function checkAutoCharacterSwitch() {
+    if (isApplying) return;
+    const list = loadAutoChars();
+    if (list.length === 0) return;
+
+    const { charId } = await getActiveCharacterInfo();
+    if (!charId || charId === lastAutoCharId) return;
+    lastAutoCharId = charId;
+
+    const targetMode = list.some((x) => x.id === charId) ? "on" : "off";
+    if (getActiveMode() !== targetMode) {
+      await applyMode(targetMode);
+    }
   }
 
-  window.__openSpindleLumiTalk = openModal;
-
+  // 카톡 확장(injectIntoTopHeader)과 동일한 상단 헤더 삽입 로직
   function injectIntoTopHeader() {
     injectStyles();
-    void resolveCharacterAvatar();
-    renderInlineTalkCards();
+    void checkAutoCharacterSwitch();
 
-    const existingBtn = document.getElementById("spindle-lumitalk-btn");
+    const existingBtn = document.getElementById("spindle-ps-btn");
     if (existingBtn) {
       const er = existingBtn.getBoundingClientRect();
       const parentTxt = (existingBtn.parentElement?.innerText || "").trim();
@@ -1191,11 +811,14 @@ export function setup(ctx) {
     if (!getBottomTextarea()) return;
 
     const topSvgs = Array.from(document.querySelectorAll("svg")).filter((svg) => {
-      if (svg.closest("#spindle-lumitalk-btn, textarea")) return false;
+      if (svg.closest("#spindle-ps-btn, #spindle-ps-overlay, textarea")) return false;
       if (svg.closest("article, [data-message-id], [class*='message' i]")) return false;
 
-      const btnParent = svg.closest("button, [role='button'], a");
-      if (btnParent && (btnParent.innerText || "").trim().length > 0) return false;
+      // 텍스트가 함께 들어있는 설정 서랍 탭 아이콘 제외 (단, 카톡 버튼 #spindle-lumitalk-btn은 허용)
+      if (!svg.closest("#spindle-lumitalk-btn")) {
+        const btnParent = svg.closest("button, [role='button'], a");
+        if (btnParent && (btnParent.innerText || "").trim().length > 0) return false;
+      }
 
       const r = svg.getBoundingClientRect();
       return (
@@ -1205,7 +828,7 @@ export function setup(ctx) {
         r.height <= 32 &&
         r.top >= 2 &&
         r.top <= 56 &&
-        r.left >= window.innerWidth * 0.42
+        r.left >= window.innerWidth * 0.35
       );
     });
 
@@ -1236,27 +859,41 @@ export function setup(ctx) {
 
     const iconColor = window.getComputedStyle(firstSvg).color || "#9ca3af";
 
-    const talkBtn = document.createElement("button");
-    talkBtn.id = "spindle-lumitalk-btn";
-    talkBtn.type = "button";
-    talkBtn.title = "카카오톡 열기";
-    talkBtn.style.color = iconColor;
-    talkBtn.innerHTML = `
-      <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24"
-           fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
-      </svg>
-      <span id="spindle-lumitalk-badge">0</span>
-    `;
+    const btn = document.createElement("button");
+    btn.id = "spindle-ps-btn";
+    btn.type = "button";
+    btn.title = "짧게 터치: 사칭 O/X 즉시 전환 | 길게 누르기: 설정";
+    btn.dataset.defaultColor = iconColor;
+    btn.style.color = iconColor;
 
-    talkBtn.addEventListener("click", (e) => {
+    let pressTimer = null;
+    let longPressed = false;
+
+    btn.addEventListener("pointerdown", () => {
+      longPressed = false;
+      pressTimer = setTimeout(() => {
+        longPressed = true;
+        void openModal();
+      }, 450);
+    });
+    btn.addEventListener("pointerup", () => clearTimeout(pressTimer));
+    btn.addEventListener("pointercancel", () => clearTimeout(pressTimer));
+
+    btn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      void openModal();
+      if (longPressed) return;
+      const modes = loadModes();
+      if (!modes.off.profileId && !modes.on.profileId && !modes.off.presetName && !modes.on.presetName) {
+        void openModal();
+        return;
+      }
+      const next = getActiveMode() === "on" ? "off" : "on";
+      void applyMode(next);
     });
 
-    parent.insertBefore(talkBtn, iconBox);
-    updateBadge();
+    parent.insertBefore(btn, iconBox);
+    updateTopButtonUI();
   }
 
   let timer = null;
@@ -1268,11 +905,12 @@ export function setup(ctx) {
   injectIntoTopHeader();
   observer.observe(document.body, { childList: true, subtree: true });
 
-  window.__spindleLumiTalkCleanup = () => {
+  window.__spindlePresetSwitcherCleanup = () => {
     clearTimeout(timer);
     observer.disconnect();
-    document.getElementById("spindle-lumitalk-btn")?.remove();
-    document.getElementById("spindle-lumitalk-overlay")?.remove();
-    document.getElementById("spindle-lumitalk-style")?.remove();
+    document.getElementById("spindle-ps-btn")?.remove();
+    document.getElementById("spindle-ps-overlay")?.remove();
+    document.getElementById("spindle-ps-style")?.remove();
+    document.getElementById("spindle-ps-toast")?.remove();
   };
 }
