@@ -254,7 +254,7 @@ export function setup(ctx) {
         pointer-events: none;
       }
 
-      /* 지문 내 인라인 카드 (날짜 배지 없이 깔끔하게 표시) */
+      /* 지문 내 인라인 카드 */
       .slt-inline-card {
         margin: 12px 0;
         padding: 12px 13px;
@@ -768,7 +768,6 @@ export function setup(ctx) {
     return allGroups;
   }
 
-  // 지문 인라인 카드에는 날짜 배지를 출력하지 않고 시간만 표기 (날짜는 data-date에만 보관해 카톡방에서만 표시)
   function buildCardHtml(sender, lines, storyTime, storyDate) {
     const isMe = sender === "나";
 
@@ -836,7 +835,6 @@ export function setup(ctx) {
       const existingCards = el.querySelectorAll(".slt-inline-card");
       if (existingCards.length > 0) {
         existingCards.forEach((card) => {
-          // 혹시 이전 버전에서 지문 카드 안에 붙어 있던 날짜 배지가 있다면 제거
           card.querySelector(".slt-inline-date-badge")?.remove();
           if (storyDate && !card.dataset.date) {
             card.dataset.date = storyDate;
@@ -966,7 +964,7 @@ export function setup(ctx) {
         <div class="slt-modal-footer">
           <div class="slt-queue-bar" id="slt-queue-bar">
             <span id="slt-queue-count">보낼 카톡 0개 대기 중</span>
-            <button type="button" class="slt-send-batch-btn" id="slt-send-batch-btn">한 번에 보내고 답장 받기 ✦</button>
+            <button type="button" class="slt-send-batch-btn" id="slt-send-batch-btn">채팅창에 추가하기 ✦</button>
           </div>
           <div class="slt-kakao-input-bar">
             <button type="button" class="slt-plus-btn" title="첨부">+</button>
@@ -1038,8 +1036,8 @@ export function setup(ctx) {
         <div class="slt-empty-notice">
           아직 주고받은 카톡이 없습니다.<br/><br/>
           아래 입력창에서 보낼 말을 여러 번 <b>[추가]</b>한 뒤<br/>
-          <b>[한 번에 보내고 답장 받기 ✦]</b>를 누르면<br/>
-          1턴 비용으로 연속 카톡을 보낼 수 있습니다.
+          <b>[채팅창에 추가하기 ✦]</b>를 누르면<br/>
+          하단 입력창에 연속 카톡이 추가됩니다.
         </div>
       `;
     } else {
@@ -1129,31 +1127,30 @@ export function setup(ctx) {
     const textarea = getBottomTextarea();
     if (!textarea) return;
 
+    const currentText = textarea.value || "";
+    const nextValue = currentText.trim()
+      ? `${currentText.replace(/\s+$/, "")}\n${packed}`
+      : packed;
+
+    const lastValue = textarea.value;
     const proto = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value");
     if (proto && proto.set) {
-      proto.set.call(textarea, packed);
+      proto.set.call(textarea, nextValue);
     } else {
-      textarea.value = packed;
+      textarea.value = nextValue;
     }
+
+    if (textarea._valueTracker) {
+      textarea._valueTracker.setValue(lastValue);
+    }
+
     textarea.dispatchEvent(new Event("input", { bubbles: true }));
     textarea.dispatchEvent(new Event("change", { bubbles: true }));
+    textarea.focus();
 
-    setTimeout(() => {
-      const tRect = textarea.getBoundingClientRect();
-      const buttons = Array.from(document.querySelectorAll("button, [role='button']")).filter((btn) => {
-        if (btn.closest("#spindle-lumitalk-overlay, #spindle-ghost-panel")) return false;
-        const bRect = btn.getBoundingClientRect();
-        return (
-          bRect.width > 0 &&
-          bRect.top >= tRect.top - 20 &&
-          bRect.bottom <= tRect.bottom + 25 &&
-          bRect.left >= Math.min(tRect.right - 20, window.innerWidth * 0.75)
-        );
-      });
-      if (buttons.length > 0) {
-        buttons[buttons.length - 1].click();
-      }
-    }, 90);
+    try {
+      textarea.setSelectionRange(nextValue.length, nextValue.length);
+    } catch (_) {}
   }
 
   async function openModal() {
@@ -1275,4 +1272,4 @@ export function setup(ctx) {
     document.getElementById("spindle-lumitalk-overlay")?.remove();
     document.getElementById("spindle-lumitalk-style")?.remove();
   };
-        }
+}
